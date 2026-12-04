@@ -141,7 +141,8 @@ public class ComfyUiClientTests
     {
         await using var comfy = await FakeComfyUi.StartAsync();
         comfy.Mode = FakeComfyUi.Behaviour.NeverFinishes;
-        using var queue = new ImageQueue(TimeSpan.FromMilliseconds(300));
+        // Long enough for the job to reach ComfyUI even on a busy runner, so there is something to interrupt.
+        using var queue = new ImageQueue(TimeSpan.FromSeconds(2));
         var client = comfy.Client();
 
         await Assert.ThrowsAsync<TimeoutException>(() => queue.EnqueueAsync(token => client.RenderAsync(Scene(), token)));
