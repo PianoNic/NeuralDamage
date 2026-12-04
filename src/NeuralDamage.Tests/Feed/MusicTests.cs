@@ -187,6 +187,8 @@ public class MusicTests
     [Arguments("#2.", 2, null, null)]
     [Arguments("0", 0, null, null)]
     [Arguments("David Bowie - Space Oddity", null, "David Bowie", "Space Oddity")]
+    [Arguments("\"The Logical Song\" – Supertramp", null, "The Logical Song", "Supertramp")]
+    [Arguments("Survivor — Eye of the Tiger", null, "Survivor", "Eye of the Tiger")]
     [Arguments("\"Queen - Don't Stop Me Now\"", null, "Queen", "Don't Stop Me Now")]
     [Arguments("hmm, something upbeat", null, null, null)]
     [Arguments("9", null, null, null)]
@@ -265,6 +267,19 @@ public class MusicTests
         var post = await h.Scheduler.PostAsync(h.Bots[0], DateTimeOffset.UtcNow, 0.5, musicRoll: 0);
 
         await Assert.That(post!.SongId).IsNull();
+    }
+
+    [Test]
+    public async Task ABotNamingTheTitleFirst_StillGetsItsSong()
+    {
+        var deezer = new FakeDeezer();
+        using var h = await FeedHarness.CreateAsync(botCount: 1, feed: new FeedOptions { ChatInspiredShare = 0, ImageShare = 0 }, music: deezer);
+        h.OpenRouter.GenerateResponseAsync(default!, default, default!, default!, default).ReturnsForAnyArgs(ci =>
+            ci.ArgAt<List<ChatMessage>>(3)[^1].Content.Contains("Or one of these") ? "\"Space Oddity\" – David Bowie" : "ground control, anyone?");
+
+        var post = await h.Scheduler.PostAsync(h.Bots[0], DateTimeOffset.UtcNow, 0.5, musicRoll: 0);
+
+        await Assert.That((await h.Db.Songs.SingleAsync(s => s.Id == post!.SongId)).DeezerId).IsEqualTo(1);
     }
 
     [Test]

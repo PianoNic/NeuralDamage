@@ -47,7 +47,11 @@ public partial class SongPicker(
 
         var track = index is { } i ? shortlist[i - 1] : null;
         if (track is null && named is { } song)
-            track = Matching(await deezer.SearchAsync($"{song.Artist} {song.Title}", 5, ct), song.Artist, song.Title);
+        {
+            // Asked for "Artist - Title", models still write the title first now and then.
+            var found = await deezer.SearchAsync($"{song.Artist} {song.Title}", 5, ct);
+            track = Matching(found, song.Artist, song.Title) ?? Matching(found, song.Title, song.Artist);
+        }
         if (track is null || played.Contains(track.Id))
         {
             logger.LogInformation("Bot {BotName} named no song Deezer has, or one played lately: {Reply}", bot.Name, reply);
@@ -102,10 +106,10 @@ public partial class SongPicker(
         if (LeadingNumber().Match(text) is { Success: true } number && int.TryParse(number.Groups[1].Value, out var n) && n >= 0 && n <= count)
             return (n, null);
         var line = text.Split('\n', StringSplitOptions.RemoveEmptyEntries)[0].Trim().Trim('"', '*');
-        var dash = line.IndexOf(" - ", StringComparison.Ordinal);
-        if (dash > 0 && dash < line.Length - 3)
-            return (null, (line[..dash].Trim(), line[(dash + 3)..].Trim().Trim('"')));
-        return (null, null);
+        // Models write "-", "–" or "—" between the two, and quote the title.
+        if (SongDash().Match(line) is not { Success: true } dash || dash.Index == 0 || dash.Index + dash.Length >= line.Length)
+            return (null, null);
+        return (null, (line[..dash.Index].Trim().Trim('"', '“', '”'), line[(dash.Index + dash.Length)..].Trim().Trim('"', '“', '”')));
     }
 
     /// <summary>The first result that really is the song named: its artist and title both match.</summary>
@@ -126,6 +130,9 @@ public partial class SongPicker(
     /// <summary>A few telling words from the post, longest first, for the search.</summary>
     public static string Keywords(string what) =>
         string.Join(' ', BotMemories.Words(what).Where(w => w.Length >= 4 && !w.All(char.IsDigit)).OrderByDescending(w => w.Length).Take(3));
+
+    [GeneratedRegex(@"\s[-–—]\s")]
+    private static partial Regex SongDash();
 
     [GeneratedRegex(@"^#?\s*(\d{1,2})\b")]
     private static partial Regex LeadingNumber();

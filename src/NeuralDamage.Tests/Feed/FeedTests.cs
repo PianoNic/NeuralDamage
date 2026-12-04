@@ -229,7 +229,7 @@ public class FeedPostWriterTests
         {
             var turns = ci.ArgAt<List<ChatMessage>>(3);
             if (turns[^1].Content.Contains("Answer with the search only"))
-                return "\"Formula 1\"";
+                return "\"Formula 1 2025\"";
             postTurns = turns;
             return "max skipping the dinner, respect. family first";
         });
