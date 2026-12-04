@@ -32,6 +32,7 @@ public class BotDecisionEngine(
     public const string ReactFire = "react_fire";
     public const string ReactSob = "react_sob";
     public const string Quiet = "quiet";
+    public const string Sticker = "sticker";
 
     /// <summary>
     /// The options every bot is asked about, and what each means. The react
@@ -48,6 +49,15 @@ public class BotDecisionEngine(
         [ReactFire] = "Hype, or a great line.",
         [ReactSob] = "Crying laughing, or it is so sad.",
         [Quiet] = "It doesn't concern them; they scroll past.",
+    };
+
+    /// <summary>
+    /// In a group chat a bot can also answer with a sticker alone, the way
+    /// people answer with a meme instead of words.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, string> ChatCriteria = new Dictionary<string, string>(Criteria)
+    {
+        [Sticker] = "They'd answer with just a sticker, a meme or reaction picture, instead of words.",
     };
 
     private const int HistoryMessages = 10;
@@ -120,9 +130,14 @@ public class BotDecisionEngine(
             logger.LogInformation("{Subject} is addressed to {Bots}; only they may reply",
                 round.Subject, string.Join(", ", addressed.Select(b => b.Name)));
 
+        // A bot that has done most of the talking lately is less keen, so the
+        // loudest character doesn't answer everything. Not when it was addressed.
+        var talked = state.RecentMessages.Append(state.NewMessage).Where(m => m.IsBot)
+            .GroupBy(m => m.Sender).ToDictionary(g => g.Key, g => g.Count());
         var decided = response?.Answers is { } answers
             ? keyed.Select(k => Map(k.Bot, answers.GetValueOrDefault(k.Key), replyThreshold,
-                mayReply: addressed.Count == 0 || round.Addressed.Contains(k.Bot.Id))).ToList()
+                mayReply: addressed.Count == 0 || round.Addressed.Contains(k.Bot.Id),
+                penalty: round.Addressed.Contains(k.Bot.Id) ? 0 : ranking.TalkativePenalty * talked.GetValueOrDefault(k.Bot.Name))).ToList()
             : Fallback(round, keyed.Select(k => k.Bot).ToList());
 
         if (response?.Answers is not null)
@@ -155,7 +170,7 @@ public class BotDecisionEngine(
         if (round.Place == GroupChat && addressed.Count == 0)
         {
             var crowd = 0;
-            foreach (var d in decided.Where(d => d.Action == BotAction.Reply && !capped.Contains(d.Bot.Id)).OrderByDescending(d => d.Probability))
+            foreach (var d in decided.Where(d => d.Action == BotAction.Reply && !d.StickerOnly && !capped.Contains(d.Bot.Id)).OrderByDescending(d => d.Probability))
             {
                 if (d.Probability < replyThreshold + crowd * ranking.CrowdStep)
                     capped.Add(d.Bot.Id);
@@ -163,6 +178,9 @@ public class BotDecisionEngine(
                     crowd++;
             }
         }
+        // One sticker per message is a joke; more is noise.
+        capped.UnionWith(decided.Where(d => d.StickerOnly && !capped.Contains(d.Bot.Id))
+            .OrderByDescending(d => d.Probability).Skip(1).Select(d => d.Bot.Id));
         if (capped.Count > 0)
             logger.LogInformation("Reply cap of {Max} reached ({BotMessages} bot messages since a person wrote, health {Band}); {Count} bot(s) stay quiet",
                 max, state.Flow.BotMessagesSinceLastHuman, band, capped.Count);
@@ -176,7 +194,7 @@ public class BotDecisionEngine(
     }
 
     private static BotVerdict WithoutReply(BotVerdict d) =>
-        d.Emoji is null ? d with { Action = BotAction.Quiet } : d with { Action = BotAction.React };
+        d.Emoji is null ? d with { Action = BotAction.Quiet, StickerOnly = false } : d with { Action = BotAction.React, StickerOnly = false };
 
     /// <summary>
     /// At most <see cref="DecisionRound.ReactionRoom"/> bots react, the most
@@ -204,7 +222,7 @@ public class BotDecisionEngine(
     public static DecisionQuestion Question(string key, string place = GroupChat) => new(
         "choice",
         $"What would the person in `bots.{key}`, going only by their persona, naturally do with `new_message` in this {place}?",
-        Criteria);
+        place == GroupChat ? ChatCriteria : Criteria);
 
     public const string HealthKey = "conversation_health";
 
@@ -244,16 +262,21 @@ public class BotDecisionEngine(
     /// replies also reacts when it clears <see cref="BotRankingOptions.ReplyAndReactThreshold"/>,
     /// both with the likeliest emoji.
     /// </summary>
-    private BotVerdict Map(Bot bot, DecisionAnswer? answer, double replyThreshold, bool mayReply = true)
+    /// <param name="penalty">Taken off the reply probability: how much of the recent talking the bot did.</param>
+    private BotVerdict Map(Bot bot, DecisionAnswer? answer, double replyThreshold, bool mayReply = true, double penalty = 0)
     {
         if (answer?.Choice is not { } choice)
             return new BotVerdict(bot, BotAction.Quiet);
 
         var p = answer.Probabilities?.GetValueOrDefault(choice) ?? answer.Confidence ?? 0;
         var (emoji, reactTotal) = Reaction(answer, p);
+        if (choice == Reply)
+            p -= penalty;
 
         if (choice == Reply && mayReply && p >= replyThreshold)
             return new BotVerdict(bot, BotAction.Reply, reactTotal >= ranking.ReplyAndReactThreshold ? emoji : null, p, reactTotal);
+        if (choice == Sticker && mayReply && p >= ranking.StickerThreshold)
+            return new BotVerdict(bot, BotAction.Reply, null, p, reactTotal, StickerOnly: true);
         if (emoji is not null && reactTotal >= ranking.ReactThreshold)
             return new BotVerdict(bot, BotAction.React, emoji, reactTotal, reactTotal);
         return new BotVerdict(bot, BotAction.Quiet, Probability: p, ReactProbability: reactTotal);

@@ -42,6 +42,22 @@ public sealed class StickerCatalog
             .ToList();
     }
 
+    /// <summary>How many more go into each reply's note, drawn at random.</summary>
+    public const int SuggestionCount = 8;
+
+    /// <summary>
+    /// A few stickers the system prompt doesn't list, drawn at random for one
+    /// reply, so every sticker in the library comes up now and then, not only
+    /// the most used. They go in the note, which is never cached anyway.
+    /// </summary>
+    public IReadOnlyList<BotSticker> Suggestions(Random? random = null)
+    {
+        var listed = ForPrompt.Select(s => s.Name).ToHashSet(StringComparer.Ordinal);
+        var rest = _byName.Values.Where(s => !listed.Contains(s.Name)).ToArray();
+        (random ?? Random.Shared).Shuffle(rest);
+        return rest.Take(SuggestionCount).ToList();
+    }
+
     /// <summary>The sticker a bot named, forgiving case and spacing ("Cat Laughing" finds cat-laughing); null when there is none.</summary>
     public BotSticker? Find(string name) =>
         StickerRules.Slugify(name) is { } slug && _byName.TryGetValue(slug, out var sticker) ? sticker : null;

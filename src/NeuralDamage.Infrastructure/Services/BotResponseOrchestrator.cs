@@ -99,10 +99,12 @@ public class BotResponseOrchestrator(
                 .Where(d => d.Reacts)
                 .Select(d => ReactAsync(chatId, message.Id, d.Bot, d.Emoji!, cts.Token)));
 
-            var responders = decided.Where(d => d.Action == BotAction.Reply).Select(d => d.Bot).ToList();
+            var replying = decided.Where(d => d.Action == BotAction.Reply).ToList();
+            var responders = replying.Select(d => d.Bot).ToList();
             if (responders.Count > 0)
                 responders = await DropBrokenModelsAsync(scope.ServiceProvider, openRouter, notifications, chatId, responders, cts.Token);
             if (responders.Count == 0) return;
+            var stickerOnly = replying.Where(d => d.StickerOnly).Select(d => d.Bot.Id).ToHashSet();
 
             // Sorted: the database gives no order, and the names are part of
             // the system prompt, which has to read the same on every call.
@@ -124,7 +126,7 @@ public class BotResponseOrchestrator(
             // typing, generation and post. Each works in a scope of its own:
             // an EF context is not safe to share between them.
             typingShown = true;
-            var replies = await Task.WhenAll(responders.Select(bot => ReplyAsync(round, bot, canSee.Contains(bot.ModelId), cts.Token)));
+            var replies = await Task.WhenAll(responders.Select(bot => ReplyAsync(round, bot, canSee.Contains(bot.ModelId), stickerOnly.Contains(bot.Id), cts.Token)));
 
             // Each reply is a new message and gets its own single Jev call,
             // which is how bots answer each other - up to the hop limit.
@@ -177,7 +179,7 @@ public class BotResponseOrchestrator(
     /// One bot's reply, in its own scope: read, type, generate, post. A failure
     /// is this bot's alone; only cancellation ends the others too.
     /// </summary>
-    private async Task<List<Message>> ReplyAsync(Round round, Bot bot, bool canSee, CancellationToken ct)
+    private async Task<List<Message>> ReplyAsync(Round round, Bot bot, bool canSee, bool stickerOnly, CancellationToken ct)
     {
         try
         {
@@ -189,7 +191,7 @@ public class BotResponseOrchestrator(
                 services.GetRequiredService<NeuralDamageDbContext>(),
                 services.GetRequiredService<IOpenRouterService>(),
                 services.GetRequiredService<IChatNotificationService>(),
-                round, bot, canSee ? services.GetService<IAttachmentStorage>() : null, ct);
+                round, bot, canSee ? services.GetService<IAttachmentStorage>() : null, stickerOnly, ct);
             // Every few of its messages, the bot's memory reads the chat, in the background.
             if (sent.Count > 0)
                 _ = services.GetService<IMemoryExtractor>()?.BotSpoke(round.ChatId, bot.Id);
@@ -260,6 +262,7 @@ public class BotResponseOrchestrator(
         Round round,
         Bot bot,
         IAttachmentStorage? images,
+        bool stickerOnly,
         CancellationToken ct)
     {
         var (chatId, message) = (round.ChatId, round.Message);
@@ -316,7 +319,8 @@ public class BotResponseOrchestrator(
             var said = string.Join(" ", window.TakeLast(4).Select(m => m.Content));
             var recalled = await BotMemories.RecallForChatAsync(db, bot, chatId, said, _memory, ct);
             List<ChatMessage> remembered = BotMemories.Note(recalled) is { } note ? [new ChatMessage("user", note)] : [];
-            var responseText = await GenerateAsync(openRouter, bot, systemPrompt, [.. history, .. remembered, BotPromptBuilder.BuildNote(instruction: BotPromptBuilder.ChatLength, clock: _clock, bot: bot, language: language)], ct);
+            var instruction = stickerOnly ? BotPromptBuilder.StickerOnly(round.Stickers.Suggestions()) : BotPromptBuilder.WithStickerHint(BotPromptBuilder.ChatLength, round.Stickers.Suggestions());
+            var responseText = await GenerateAsync(openRouter, bot, systemPrompt, [.. history, .. remembered, BotPromptBuilder.BuildNote(instruction: instruction, clock: _clock, bot: bot, language: language)], ct);
             if (string.IsNullOrWhiteSpace(responseText))
             {
                 // Both attempts failed or came back empty: say so rather than
@@ -335,6 +339,14 @@ public class BotResponseOrchestrator(
             // A text the bot decided to send someone directly leaves the reply here and goes to their direct chat.
             var (forChat, textDirectly) = BotDirectMessages.Extract(responseText);
             var parts = forChat.Length == 0 ? [] : ToParts(forChat, bot.Name, round.Stickers);
+            // Jev picked a sticker for this bot: words would be one more reply in the crowd.
+            if (stickerOnly)
+                parts = parts.Where(p => p.Sticker is not null).Take(1).ToList();
+            if (parts.Count == 0 && stickerOnly)
+            {
+                logger.LogInformation("Bot {BotName} was to send a sticker but named none the library has; dropping it", bot.Name);
+                return [];
+            }
             if (parts.Count == 0 && textDirectly is not null)
             {
                 await typingCts.CancelAsync();

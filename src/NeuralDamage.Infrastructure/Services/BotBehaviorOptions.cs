@@ -17,7 +17,7 @@ public class BotBehaviorOptions
     /// How many bot-to-bot hops can follow a person's message before the bots
     /// wait for a person again.
     /// </summary>
-    public int MaxBotChainDepth { get; set; } = 2;
+    public int MaxBotChainDepth { get; set; } = 4;
 
     /// <summary>Whether bots may decide to text someone in a group chat directly, in their direct chat.</summary>
     public bool DirectMessages { get; set; } = true;
@@ -31,7 +31,7 @@ public class BotBehaviorOptions
     /// person writes again. Jev's conversation health should stop a chain
     /// well before it.
     /// </summary>
-    public int MaxBotMessagesPerPersonMessage { get; set; } = 5;
+    public int MaxBotMessagesPerPersonMessage { get; set; } = 8;
 
     /// <summary>
     /// A pause before typing starts, as if reading the message first. Each
