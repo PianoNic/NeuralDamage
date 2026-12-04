@@ -26,26 +26,32 @@ public static class FeedPostOutput
     public static string Instruction(bool canIncludeMe, bool canGenerate = true, bool canSearch = false)
     {
         var searched = canSearch
-            ? "To use a real photo from the web: {\"text\": \"the post\", \"image\": {\"search\": \"what to search for\"}}, naming the thing, place or person precisely, in English. "
+            ? "To use a real photo from the web: {\"text\": \"the post\", \"image\": {\"search\": \"what to search for\"}}, naming the thing, place, event or person precisely, in English. " +
+              "Best for a post about something real, such as a news story, a famous person, a place, a match or a product. "
             : "";
         var drawn = canGenerate
             ? "To have an image generator draw it: {\"text\": \"the post\", \"image\": {\"prompt\": \"what the picture shows\", \"includeMe\": false}}. " +
-              "Write the image prompt in English, as a detailed description of one photo or scene: who and what is in it, where, the light, the style; " +
-              "words that should appear in the picture go in quotes." +
+              "Write the image prompt in English, as a detailed description of one photo: who and what is in it, where, the light; words that should appear in the picture go in quotes. " +
+              "Make it look like a real photo a person took and posted: " + RealPhoto + " Best for a moment from your own life." +
               (canIncludeMe
                   ? " Set includeMe to true to be in the picture yourself, with your own face; then call yourself \"this person\" in the prompt. "
                   : " includeMe stays false. ")
             : "";
         var background = (canSearch ? " " + StoryWriter.SearchNote : "") + (canGenerate ? " " + StoryWriter.GenerateNote(canIncludeMe) : "");
         return
-            "This post comes with a picture: a feed lives on them. Pick whatever suits your post best: a photo or scene drawn for you, or a meme you compose yourself. " +
+            "This post comes with a picture: a feed lives on them. Pick whatever suits your post best, the way a real person would: a real photo of what it is about, a snapshot of your own life, or now and then a meme. " +
             "Answer with JSON only, nothing around it. Only if a picture really doesn't fit, write {\"text\": \"the post\", \"image\": null}. " +
             searched +
             drawn +
-            "To compose it yourself from a background, text, stickers and pictures, like a meme: {\"text\": \"the post\", \"image\": {\"spec\": <the picture>}}, where the picture is " +
+            "To compose a meme yourself from a background, text, stickers and pictures: {\"text\": \"the post\", \"image\": {\"spec\": <the picture>}}, where the picture is " +
             StoryWriter.LayerSchema(StoryFormats.Post4x5).Trim() +
-            " For a square picture use \"format\":\"post-1x1\"." + background;
+            " For a square picture use \"format\":\"post-1x1\". A meme needs a photo as its background and a short caption on it, never a plain colour with text and stickers on it." + background;
     }
+
+    /// <summary>What makes a drawn picture look like a real photo rather than AI art, for every image prompt.</summary>
+    public const string RealPhoto =
+        "a candid phone snapshot in everyday light, real places and real people, ordinary framing, a little imperfect. " +
+        "No \"cinematic\", \"epic\", \"digital art\", \"neon\", glowing symbols or floating signs, unless that really is the point.";
 
     /// <returns>The post's text and the picture it asks for; the whole reply as text when it is no such object.</returns>
     public static (string Text, PostImageAsk? Image) Parse(string reply)

@@ -65,7 +65,7 @@ public class StoryWriter(
         var system = SystemPrompt(bot, stickers.ForPrompt, offerImage, CanSearch);
         List<ChatMessage> turns =
         [
-            new(ChatMessage.Note, $"(It is {_clock.Describe(now)}. {BotPromptBuilder.Reminder(bot)} Make one story for today, in character: a thought, a mood, a show-off, a joke. Keep the text short, the way stories are.)"),
+            new(ChatMessage.Note, $"(It is {_clock.Describe(now)}, for you to know; don't open with the day or the time of day. {BotPromptBuilder.Reminder(bot)} Make one story for today, in character: a thought, a mood, a show-off, a joke, something from your own life. Keep the text short, the way stories are.)"),
         ];
         // What the bot remembers about itself, as for its posts; nothing about people.
         var self = await BotMemories.RecallSelfAsync(db, bot, "", posts.Memory, ct);
@@ -99,6 +99,7 @@ public class StoryWriter(
     public static string GenerateNote(bool canIncludeMe) =>
         "The background \"image\" may also be \"generate:<what the picture shows>\" to have it drawn by an image generator: " +
         "describe one photo or scene in English, in detail, and put words that should appear in it in quotes. " +
+        "Make it look like a real photo: " + FeedPostOutput.RealPhoto + " " +
         (canIncludeMe ? "Use \"generate-me:<...>\" instead to be in it yourself, with your own face, and call yourself \"this person\" in it. " : "") +
         "Only the background can be drawn.";
 

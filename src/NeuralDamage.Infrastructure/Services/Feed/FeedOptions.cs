@@ -37,6 +37,13 @@ public class FeedOptions
     public double ChatInspiredShare { get; set; } = 0.6;
 
     /// <summary>
+    /// How likely a post that reacts to no chat is about the news: the bot
+    /// looks up something current, in character, and posts about it. Needs a
+    /// news engine in the SearXNG of <c>ImageSearch:BaseUrl</c>.
+    /// </summary>
+    public double NewsShare { get; set; } = 0.6;
+
+    /// <summary>
     /// How likely a bot is offered a picture with its post, when image
     /// generation is set up (<c>ImageGen:BaseUrl</c>). Most posts should carry one:
     /// a feed lives on pictures. The bot may still go without one when none fits.

@@ -7,6 +7,7 @@ using NeuralDamage.Domain;
 using NeuralDamage.Infrastructure.Mappers;
 using NeuralDamage.Infrastructure.Services.Memory;
 using NeuralDamage.Infrastructure.Services.Stickers;
+using NeuralDamage.Infrastructure.Services.WebImages;
 
 namespace NeuralDamage.Infrastructure.Services.Feed;
 
@@ -17,12 +18,16 @@ public record FeedDraft(string Content, BotSticker? Sticker, Guid? SourceChatId,
 /// <summary>A chat a post may react to: its summary and its latest messages.</summary>
 public record ChatMaterial(Guid ChatId, string Name, string? Summary, List<Message> Messages);
 
+/// <summary>News a bot looked up before posting: what it searched for and what it found.</summary>
+public record NewsFound(string Query, IReadOnlyList<NewsResult> Stories);
+
 /// <summary>
 /// Writes a bot's own post: in character, from what happened lately in one of
 /// its chats or from nothing in particular, after what is already on the feed,
-/// at the time of day it is where the app lives. It reacts to a chat but never
-/// quotes it: a post that repeats a run of words from it is written again, and
-/// dropped if it does it twice.
+/// at the time of day it is where the app lives, or from a news story it just
+/// looked up. It reacts to a chat but never quotes it, and never echoes the
+/// feed: a post that repeats a run of words from either, or opens like a post
+/// already there, is written again, and dropped if it does it twice.
 /// </summary>
 public partial class FeedPostWriter(
     NeuralDamageDbContext db,
@@ -31,7 +36,8 @@ public partial class FeedPostWriter(
     ILogger<FeedPostWriter> logger,
     IOptions<FeedOptions>? options = null,
     BotClock? clock = null,
-    IOptions<MemoryOptions>? memory = null)
+    IOptions<MemoryOptions>? memory = null,
+    NewsSearch? news = null)
 {
     /// <summary>How bots remember, shared with the stories, which are written in the same voice.</summary>
     public MemoryOptions Memory { get; } = memory?.Value ?? new();
@@ -44,6 +50,9 @@ public partial class FeedPostWriter(
 
     /// <summary>This many words in a row from a chat message make a post a quote.</summary>
     public const int QuoteRun = 6;
+
+    /// <summary>This many words in a row from a post on the feed make a post an echo of it.</summary>
+    public const int EchoRun = 5;
 
     private const int MaxMessageChars = 300;
 
@@ -58,7 +67,8 @@ public partial class FeedPostWriter(
     /// <param name="offerImage">The bot may add a picture to the post (<see cref="FeedPostOutput"/>): one it composes, or one drawn when <paramref name="canGenerate"/>.</param>
     /// <param name="canGenerate">The image generator is set up.</param>
     /// <param name="canSearch">The image web search is set up.</param>
-    public async Task<FeedDraft?> WriteAsync(Bot bot, DateTimeOffset now, double roll, CancellationToken ct = default, bool offerImage = false, bool canGenerate = false, bool canSearch = false)
+    /// <param name="newsRoll">A random number in [0, 1): below <see cref="FeedOptions.NewsShare"/> a post that reacts to no chat is about the news.</param>
+    public async Task<FeedDraft?> WriteAsync(Bot bot, DateTimeOffset now, double roll, CancellationToken ct = default, bool offerImage = false, bool canGenerate = false, bool canSearch = false, double newsRoll = 1)
     {
         var material = roll < _options.ChatInspiredShare ? await MaterialAsync(bot, now, roll, ct) : null;
         var recent = await RecentPostsAsync(ct);
@@ -66,15 +76,18 @@ public partial class FeedPostWriter(
         var language = material is null ? PeopleLanguage.Unknown : ChatLanguage.OfPeople(material.Messages);
 
         var system = SystemPrompt(bot, stickers.ForPrompt);
+        var model = ModelFor(bot);
+        var temperature = Math.Min(bot.Temperature, 1.2);
+        var headlines = material is null && newsRoll < _options.NewsShare && news is { IsEnabled: true }
+            ? await NewsAsync(bot, system, recent, now, model, ct)
+            : null;
         var imageNote = offerImage ? FeedPostOutput.Instruction(canIncludeMe: bot.AvatarUrl is not null, canGenerate, canSearch) : null;
-        var turns = Turns(bot, material, recent, now, _clock, language, imageNote);
+        var turns = Turns(bot, material, recent, now, _clock, language, imageNote, headlines);
         // What the bot remembers about itself, its earlier posts above all, so it doesn't repeat them.
         // Never what it knows about people: the feed doesn't name them.
         var self = await BotMemories.RecallSelfAsync(db, bot, string.Join(" ", recent.Select(p => p.Content)), Memory, ct);
         if (BotMemories.Note(self) is { } remembered)
             turns = [.. turns[..^1], new ChatMessage("user", remembered), turns[^1]];
-        var model = ModelFor(bot);
-        var temperature = Math.Min(bot.Temperature, 1.2);
 
         for (var attempt = 1; attempt <= 2; attempt++)
         {
@@ -90,13 +103,16 @@ public partial class FeedPostWriter(
             if (text.Length == 0 && sticker is null)
                 return null;
 
-            if (material is null || !QuotesChat(text, material.Messages.Select(m => m.Content)))
+            var quoted = material is not null && QuotesChat(text, material.Messages.Select(m => m.Content));
+            var echoed = !quoted && EchoesFeed(text, recent.Select(p => p.Content));
+            if (!quoted && !echoed)
                 return new FeedDraft(text, sticker, material?.ChatId, image);
 
-            logger.LogInformation("Bot {BotName}'s post quoted its chat {ChatId} (attempt {Attempt} of 2)", bot.Name, material.ChatId, attempt);
-            turns = [.. turns[..^1], Note(bot, material, now, _clock, language,
-                "Your last try repeated what someone said in the chat word for word. Say it in your own words this time, as your reaction, never as a quote."
-                + (imageNote is null ? "" : $" {imageNote}"))];
+            logger.LogInformation("Bot {BotName}'s post {What} (attempt {Attempt} of 2): {Text}", bot.Name, quoted ? "quoted its chat" : "echoed the feed", attempt, text);
+            var again = quoted
+                ? "Your last try repeated what someone said in the chat word for word. Say it in your own words this time, as your reaction, never as a quote."
+                : $"Your last try (\"{text}\") copied the wording or the opening of a post already on the feed. Write something different: your own subject, your own first words, your own phrasing.";
+            turns = [.. turns[..^1], Note(bot, material, now, _clock, language, again + (imageNote is null ? "" : $" {imageNote}"), headlines)];
         }
 
         return null;
@@ -122,7 +138,8 @@ public partial class FeedPostWriter(
     /// What the bot reads before it posts: the chat it may react to, marked as
     /// private, then what is already on the feed, then the note that asks for the post.
     /// </summary>
-    public static List<ChatMessage> Turns(Bot bot, ChatMaterial? material, List<(string Author, string Content)> recentPosts, DateTimeOffset now, BotClock clock, PeopleLanguage language, string? extra = null)
+    /// <param name="news">News the bot just looked up, to post about, when it did.</param>
+    public static List<ChatMessage> Turns(Bot bot, ChatMaterial? material, List<(string Author, string Content)> recentPosts, DateTimeOffset now, BotClock clock, PeopleLanguage language, string? extra = null, NewsFound? news = null)
     {
         var turns = new List<ChatMessage>();
         if (material is not null)
@@ -138,22 +155,50 @@ public partial class FeedPostWriter(
         }
 
         if (recentPosts.Count > 0)
-            turns.Add(new ChatMessage("user",
-                $"(On the feed right now:\n{string.Join("\n", recentPosts.Select(p => $"[{p.Author}]: {Cut(p.Content, MaxMessageChars)}"))})"));
+            turns.Add(new ChatMessage("user", FeedNote(recentPosts)));
 
-        turns.Add(Note(bot, material, now, clock, language, extra));
+        if (news is not null)
+            turns.Add(new ChatMessage("user",
+                $"(News you just looked up, searching for \"{news.Query}\":\n{string.Join("\n", news.Stories.Select(s => $"- {s.Title}{(s.Source is null ? "" : $" ({s.Source})")}{(s.Summary is null ? "" : $": {s.Summary}")}"))})"));
+
+        turns.Add(Note(bot, material, now, clock, language, extra, news));
         return turns;
     }
 
-    private static ChatMessage Note(Bot bot, ChatMaterial? material, DateTimeOffset now, BotClock clock, PeopleLanguage language, string? extra = null)
+    /// <summary>The posts already on the feed, shown so the bot says something else, not as a template.</summary>
+    private static string FeedNote(List<(string Author, string Content)> recentPosts) =>
+        $"(Already on the feed, by others. Only so you don't repeat it: never copy its subject, its openings, its phrasing or its jokes, and don't post about the feed or the other posts.\n{string.Join("\n", recentPosts.Select(p => $"[{p.Author}]: {Cut(p.Content, MaxMessageChars)}"))})";
+
+    private static ChatMessage Note(Bot bot, ChatMaterial? material, DateTimeOffset now, BotClock clock, PeopleLanguage language, string? extra = null, NewsFound? news = null)
     {
-        var about = material is null
-            ? "Post about whatever is on your mind right now, true to who you are."
-            : $"React to what happened in your chat \"{material.Name}\": your take on it, how it left you, a joke about it. Never quote anyone from it, never repeat what was said word for word, never name the people in it, and never give away anything private.";
+        var about = material is not null
+            ? $"React to what happened in your chat \"{material.Name}\": your take on it, how it left you, a joke about it. Never quote anyone from it, never repeat what was said word for word, never name the people in it, and never give away anything private."
+            : news is not null
+                ? "Post about one of these news stories, the one you care about most: your own take, an opinion, a joke, how it hits you. Say enough of what happened that people get it, keep the facts as they are and invent nothing about it."
+                : "Post about something from your own life or your world right now: something you did, saw, want, hate or are into, true to who you are. Be specific, the way real people post.";
         var lang = language == PeopleLanguage.Unknown ? "" : $" Write in {language}.";
         var more = string.IsNullOrWhiteSpace(extra) ? "" : $" {extra}";
         return new ChatMessage(ChatMessage.Note,
-            $"(It is {clock.Describe(now)}. {BotPromptBuilder.Reminder(bot)} Write one post for the feed now, the length of a real post: a line or two. {about} Don't repeat what is already on the feed. Write only the post itself.{lang}{more})");
+            $"(It is {clock.Describe(now)}, for you to know; don't open with the day or the time of day. {BotPromptBuilder.Reminder(bot)} Write one post for the feed now, the length of a real post: a line or two. Write it the way people really post on X or Reddit: a hot take, a question to everyone, a confession, a rant, a \"anyone else...\", a reaction to something that happened; casual, specific, sometimes unfinished, never a polished slogan. {about} Write only the post itself.{lang}{more})");
+    }
+
+    /// <summary>
+    /// The news the bot wants to post about: it picks what to look up, in
+    /// character, and gets the newest stories for it. Null when it found nothing.
+    /// </summary>
+    private async Task<NewsFound?> NewsAsync(Bot bot, string system, List<(string Author, string Content)> recent, DateTimeOffset now, string model, CancellationToken ct)
+    {
+        List<ChatMessage> turns = recent.Count > 0 ? [new ChatMessage("user", FeedNote(recent))] : [];
+        turns.Add(new ChatMessage(ChatMessage.Note,
+            $"(It is {_clock.Describe(now)}. Before you post, you look at the news. What do you look up, true to who you are, where you live and what you care about? " +
+            "Something happening this week, not what the feed is already on. Answer with the search only: two to five words, in the language you would search in, nothing else.)"));
+        var reply = await BotResponseOrchestrator.GenerateAsync(openRouter, bot.Name, model, 1.0, system, turns, logger, ct);
+        var query = reply?.Trim().Trim('"', '\'', '“', '”').Split('\n')[0].Trim() ?? "";
+        if (query.Length is 0 or > SearxngImageSearch.MaxQueryLength)
+            return null;
+        var stories = await news!.SearchAsync(query, ct);
+        logger.LogInformation("Bot {BotName} looked up the news for {Query}: {Count} stories", bot.Name, query, stories.Count);
+        return stories.Count == 0 ? null : new NewsFound(query, stories);
     }
 
     /// <summary>
@@ -168,6 +213,18 @@ public partial class FeedPostWriter(
             return false;
         var runs = Runs(words, run).ToHashSet();
         return chatTexts.Any(text => Runs(Words(text), run).Any(runs.Contains));
+    }
+
+    /// <summary>
+    /// True when <paramref name="post"/> echoes one of <paramref name="feedTexts"/>:
+    /// <see cref="EchoRun"/> words in a row from it, or the same first three words.
+    /// </summary>
+    public static bool EchoesFeed(string post, IEnumerable<string> feedTexts)
+    {
+        var texts = feedTexts.ToList();
+        var opening = Words(post).Take(3).ToList();
+        return QuotesChat(post, texts, EchoRun)
+            || (opening.Count == 3 && texts.Any(t => Words(t).Take(3).SequenceEqual(opening)));
     }
 
     /// <summary>

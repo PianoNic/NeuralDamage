@@ -9,6 +9,7 @@ using NeuralDamage.Infrastructure.Mappers;
 using NeuralDamage.Infrastructure.Services;
 using NeuralDamage.Infrastructure.Services.BotDecision;
 using NeuralDamage.Infrastructure.Services.Feed;
+using NeuralDamage.Infrastructure.Services.WebImages;
 using NeuralDamage.Tests.Helpers;
 using NSubstitute;
 
@@ -193,6 +194,67 @@ public class FeedPostWriterTests
     {
         await Assert.That(FeedPostWriter.QuotesChat("Three spoons of INSTANT coffee in the sauce!", ["three spoons of instant coffee in the sauce"])).IsTrue();
         await Assert.That(FeedPostWriter.QuotesChat("coffee in the sauce, really", ["three spoons of instant coffee in the sauce"])).IsFalse();
+    }
+
+    [Test]
+    public async Task EchoesFeed_CatchesCopiedRunsAndOpenings_NotCommonWords()
+    {
+        string[] feed = ["friday morning and i'm measuring the distance between my coffee and my bed"];
+        await Assert.That(FeedPostWriter.EchoesFeed("friday afternoon and i'm measuring the distance between me and lunch", feed)).IsTrue();
+        await Assert.That(FeedPostWriter.EchoesFeed("Friday morning and the gym is empty", feed)).IsTrue();
+        await Assert.That(FeedPostWriter.EchoesFeed("my coffee went cold while i was on the phone with my bank", feed)).IsFalse();
+    }
+
+    [Test]
+    public async Task APostThatEchoesTheFeed_IsWrittenAgain_AndDroppedIfItEchoesTwice()
+    {
+        using var h = await FeedHarness.CreateAsync(botCount: 1);
+        await h.PostAsync("friday morning and everyone's measuring empires. i'm measuring the distance between my coffee and my bed");
+
+        h.Reply("friday afternoon and i'm measuring the distance between me and lunch", "burnt my toast again, third time this week");
+        var draft = await Writer(h).WriteAsync(h.Bots[0], DateTimeOffset.UtcNow, roll: 1);
+        await Assert.That(draft!.Content).IsEqualTo("burnt my toast again, third time this week");
+
+        h.Reply("friday morning and everyone's tired", "i'm measuring the distance between my coffee and my bed");
+        await Assert.That(await Writer(h).WriteAsync(h.Bots[0], DateTimeOffset.UtcNow, roll: 1)).IsNull();
+    }
+
+    [Test]
+    public async Task ABotLooksUpTheNews_InCharacter_AndPostsAboutWhatItFound()
+    {
+        using var h = await FeedHarness.CreateAsync(botCount: 1);
+        var news = new FakeNews(new NewsResult("Verstappen skips the drivers' dinner", "A death in the family.", "Sky Sports", new Uri("https://news.example.com/f1")));
+        List<ChatMessage>? postTurns = null;
+        h.OpenRouter.GenerateResponseAsync(default!, default, default!, default!, default).ReturnsForAnyArgs(ci =>
+        {
+            var turns = ci.ArgAt<List<ChatMessage>>(3);
+            if (turns[^1].Content.Contains("Answer with the search only"))
+                return "\"Formula 1\"";
+            postTurns = turns;
+            return "max skipping the dinner, respect. family first";
+        });
+        var writer = new FeedPostWriter(h.Db, h.OpenRouter, new ConfigurationBuilder().Build(), NullLogger<FeedPostWriter>.Instance,
+            Microsoft.Extensions.Options.Options.Create(new FeedOptions { ChatInspiredShare = 0, NewsShare = 1 }), new BotClock(TimeZoneInfo.Utc), news: news);
+
+        var draft = await writer.WriteAsync(h.Bots[0], DateTimeOffset.UtcNow, roll: 1, newsRoll: 0);
+
+        await Assert.That(news.Queries).IsEquivalentTo(["Formula 1"]);
+        await Assert.That(draft!.Content).IsEqualTo("max skipping the dinner, respect. family first");
+        var all = string.Join("\n", postTurns!.Select(t => t.Content));
+        await Assert.That(all).Contains("Verstappen skips the drivers' dinner (Sky Sports): A death in the family.");
+        await Assert.That(all).Contains("invent nothing");
+    }
+
+    private sealed class FakeNews(params NewsResult[] stories) : NewsSearch(new HttpClient(),
+        Microsoft.Extensions.Options.Options.Create(new NeuralDamage.Infrastructure.Services.WebImages.ImageSearchOptions()), NullLogger<NewsSearch>.Instance)
+    {
+        public List<string> Queries { get; } = [];
+        public override bool IsEnabled => true;
+        public override Task<IReadOnlyList<NewsResult>> SearchAsync(string query, CancellationToken ct = default)
+        {
+            Queries.Add(query);
+            return Task.FromResult<IReadOnlyList<NewsResult>>(stories);
+        }
     }
 
     [Test]
