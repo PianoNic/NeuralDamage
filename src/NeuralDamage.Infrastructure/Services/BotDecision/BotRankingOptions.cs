@@ -53,20 +53,37 @@ public record BotRankingOptions
 
     /// <summary>
     /// In a chat, how much higher the reply probability has to be for each bot
-    /// already answering the same message: at 0.15 a second bot needs 0.75, a
-    /// third 0.9. Zero lets every bot over <see cref="ReplyThreshold"/> answer.
+    /// already answering the same message: at 0.2 a second bot needs 0.8, a
+    /// third 1.0. Zero lets every bot over <see cref="ReplyThreshold"/> answer.
     /// </summary>
-    public double CrowdStep { get; init; } = 0.15;
+    public double CrowdStep { get; init; } = 0.2;
+
+    /// <summary>
+    /// In a chat, the chance that each bot past the first who is keen enough
+    /// to answer the same message really joins in, so one answer is the norm
+    /// and two the exception. 1 leaves it to <see cref="CrowdStep"/> alone.
+    /// </summary>
+    public double CrowdJoinChance { get; init; } = 0.35;
+
+    /// <summary>
+    /// Taken off a bot's reply probability for each of its messages among the
+    /// last few Jev reads, so the loudest character doesn't answer everything.
+    /// A bot a person addressed is never held back.
+    /// </summary>
+    public double TalkativePenalty { get; init; } = 0.05;
+
+    /// <summary>Lowest probability of <c>sticker</c>, when Jev chose it, for the bot to answer with a sticker alone.</summary>
+    public double StickerThreshold { get; init; } = 0.35;
 
     /// <summary>
     /// From this conversation health score (0 healthy, 2 spiralling) the bots
     /// hold back when answering each other: only <see cref="CautiousMaxReplies"/>
     /// of them, and only at <see cref="CautiousReplyThreshold"/> or above.
     /// </summary>
-    public double CautiousHealth { get; init; } = 0.5;
+    public double CautiousHealth { get; init; } = 1.0;
 
     /// <summary>From this conversation health score bots stop answering each other and only react.</summary>
-    public double SilentHealth { get; init; } = 1.0;
+    public double SilentHealth { get; init; } = 1.6;
 
     public double CautiousReplyThreshold { get; init; } = 0.85;
     public int CautiousMaxReplies { get; init; } = 1;
@@ -97,6 +114,9 @@ public record BotRankingOptions
             MaxReactionsPerMessage = section.GetValue<int?>("MaxReactionsPerMessage") ?? defaults.MaxReactionsPerMessage,
             MaxReplies = section.GetValue<int?>("MaxReplies") ?? defaults.MaxReplies,
             CrowdStep = section.GetValue<double?>("CrowdStep") ?? defaults.CrowdStep,
+            CrowdJoinChance = section.GetValue<double?>("CrowdJoinChance") ?? defaults.CrowdJoinChance,
+            TalkativePenalty = section.GetValue<double?>("TalkativePenalty") ?? defaults.TalkativePenalty,
+            StickerThreshold = section.GetValue<double?>("StickerThreshold") ?? defaults.StickerThreshold,
             CautiousHealth = section.GetValue<double?>("CautiousHealth") ?? defaults.CautiousHealth,
             SilentHealth = section.GetValue<double?>("SilentHealth") ?? defaults.SilentHealth,
             CautiousReplyThreshold = section.GetValue<double?>("CautiousReplyThreshold") ?? defaults.CautiousReplyThreshold,

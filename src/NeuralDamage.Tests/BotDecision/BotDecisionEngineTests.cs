@@ -16,7 +16,7 @@ namespace NeuralDamage.Tests.BotDecision;
 public class BotDecisionEngineTests
 {
     private static BotDecisionEngine Engine(OrchestratorHarness h, FakeJev jev, BotRankingOptions? ranking = null) =>
-        new(h.Db, jev, ranking ?? new BotRankingOptions(), NullLogger<BotDecisionEngine>.Instance);
+        new(h.Db, jev, ranking ?? new BotRankingOptions { CrowdJoinChance = 1 }, NullLogger<BotDecisionEngine>.Instance);
 
     private static async Task<List<BotVerdict>> DecideAsync(OrchestratorHarness h, FakeJev jev, Message message, BotRankingOptions? ranking = null, List<Bot>? bots = null)
     {
@@ -121,7 +121,8 @@ public class BotDecisionEngineTests
                 $"What would the person in `bots.{key}`, going only by their persona, naturally do with `new_message` in this group chat?");
             var criteria = q.GetProperty("criteria");
             await Assert.That(criteria.EnumerateObject().Select(p => p.Name))
-                .IsEquivalentTo(["reply", "react_laugh", "react_love", "react_wow", "react_thumbs", "react_dead", "react_fire", "react_sob", "quiet"]);
+                .IsEquivalentTo(["reply", "react_laugh", "react_love", "react_wow", "react_thumbs", "react_dead", "react_fire", "react_sob", "quiet", "sticker"]);
+            await Assert.That(criteria.GetProperty("sticker").GetString()).IsEqualTo("They'd answer with just a sticker, a meme or reaction picture, instead of words.");
             await Assert.That(criteria.GetProperty("reply").GetString()).IsEqualTo("They have something to say about it, or it is addressed to them.");
             await Assert.That(criteria.GetProperty("react_laugh").GetString()).IsEqualTo("They find it funny but have nothing to add.");
             await Assert.That(criteria.GetProperty("react_love").GetString()).IsEqualTo("They like it or agree, without writing anything.");
@@ -181,12 +182,12 @@ public class BotDecisionEngineTests
 
     /// <summary>GPT and Claude want to answer a bot's message with <paramref name="p"/>; Gemini laughs.</summary>
     [Test]
-    [Arguments(0.0, 0.8, 2)]
-    [Arguments(0.49, 0.6, 2)]
-    [Arguments(0.5, 0.9, 1)]
-    [Arguments(0.7, 0.84, 0)]
-    [Arguments(0.99, 0.85, 1)]
-    [Arguments(1.0, 0.99, 0)]
+    [Arguments(0.0, 0.8, 1)]
+    [Arguments(0.99, 0.6, 1)]
+    [Arguments(1.0, 0.9, 1)]
+    [Arguments(1.3, 0.84, 0)]
+    [Arguments(1.59, 0.85, 1)]
+    [Arguments(1.6, 0.99, 0)]
     [Arguments(2.0, 0.99, 0)]
     public async Task Health_OnABotMessage_HoldsRepliesBack_ReactionsStay(double health, double p, int repliers)
     {
@@ -216,7 +217,7 @@ public class BotDecisionEngineTests
     [Test]
     public async Task HealthBoundaries_AreConfigurable()
     {
-        var ranking = new BotRankingOptions { CautiousHealth = 0.3, SilentHealth = 0.8, CautiousReplyThreshold = 0.7, CautiousMaxReplies = 2, CrowdStep = 0 };
+        var ranking = new BotRankingOptions { CautiousHealth = 0.3, SilentHealth = 0.8, CautiousReplyThreshold = 0.7, CautiousMaxReplies = 2, CrowdStep = 0, CrowdJoinChance = 1 };
         using var h = await OrchestratorHarness.CreateAsync(botCount: 3);
         await h.SayAsync("pizza?", at: DateTime.UtcNow.AddSeconds(-30));
         var message = await h.SayAsync("pineapple", asBot: h.Bots[2]);
@@ -232,7 +233,7 @@ public class BotDecisionEngineTests
     public async Task Health_IsLoggedForEveryDecision()
     {
         var logger = new ListLogger<BotDecisionEngine>();
-        var jev = new FakeJev(_ => FakeJev.Chose(Quiet, 0.9)) { Health = _ => 0.734 };
+        var jev = new FakeJev(_ => FakeJev.Chose(Quiet, 0.9)) { Health = _ => 1.234 };
         using var h = await OrchestratorHarness.CreateAsync(botCount: 2);
         await h.SayAsync("pizza?", at: DateTime.UtcNow.AddSeconds(-30));
         var message = await h.SayAsync("pineapple", asBot: h.Bots[0]);
@@ -240,7 +241,7 @@ public class BotDecisionEngineTests
         await new BotDecisionEngine(h.Db, jev, new BotRankingOptions(), logger).DecideAsync(h.Chat.Id, message, h.Bots);
 
         await Assert.That(logger.Entries.Any(e => e.Level == LogLevel.Information
-            && e.Message.Contains("health 0.73") && e.Message.Contains("Cautious") && e.Message.Contains("1 bot messages since a person"))).IsTrue();
+            && e.Message.Contains("health 1.23") && e.Message.Contains("Cautious") && e.Message.Contains("1 bot messages since a person"))).IsTrue();
     }
 
     [Test]
@@ -406,7 +407,7 @@ public class BotDecisionEngineTests
     }
 
     /// <summary>For tests about something else, where several bots answer at once.</summary>
-    private static readonly BotRankingOptions NoCrowding = new() { CrowdStep = 0 };
+    private static readonly BotRankingOptions NoCrowding = new() { CrowdStep = 0, CrowdJoinChance = 1 };
 
     [Test]
     public async Task Crowding_EachExtraReplierHasToBeKeener()
@@ -418,7 +419,7 @@ public class BotDecisionEngineTests
 
         var verdicts = await DecideAsync(h, jev, message);
 
-        // Claude clears 0.6, Gemini 0.75; Llama would need 0.9, and GPT gives up too.
+        // Claude clears 0.6, Gemini 0.8; Llama would need 1.0, and GPT gives up too.
         await Assert.That(verdicts.Where(v => v.Action == BotAction.Reply).Select(v => v.Bot.Name)).IsEquivalentTo(["Claude", "Gemini"]);
     }
 
@@ -435,6 +436,61 @@ public class BotDecisionEngineTests
     }
 
     [Test]
+    public async Task ABotThatDidMostOfTheTalking_LetsAQuieterOneAnswer_UnlessAddressed()
+    {
+        var p = new Dictionary<string, double> { ["GPT"] = 0.95, ["Claude"] = 0.85 };
+        var jev = new FakeJev(name => FakeJev.Chose(Reply, p[name]));
+        using var h = await OrchestratorHarness.CreateAsync(botCount: 2);
+        for (var i = 0; i < 4; i++)
+            await h.SayAsync($"my take number {i}", asBot: h.Bots[0], at: DateTime.UtcNow.AddSeconds(i - 60));
+        var open = await h.SayAsync("so, dune: yes or no?");
+        var addressed = await h.SayAsync("@GPT and you?");
+
+        var toAll = await DecideAsync(h, jev, open);
+        var toGpt = await DecideAsync(h, jev, addressed);
+
+        // GPT's 0.95 drops to 0.75 for its four messages: Claude answers first, and GPT would need 0.8 to join.
+        await Assert.That(toAll.Where(v => v.Action == BotAction.Reply).Select(v => v.Bot.Name)).IsEquivalentTo(["Claude"]);
+        await Assert.That(toGpt.Single(v => v.Bot.Name == "GPT").Action).IsEqualTo(BotAction.Reply);
+    }
+
+    [Test]
+    [Arguments(0.2, 3)]
+    [Arguments(0.5, 1)]
+    public async Task ABotPastTheFirst_JoinsInOnlyByChance(double roll, int repliers)
+    {
+        var jev = new FakeJev(_ => FakeJev.Chose(Reply, 0.95));
+        using var h = await OrchestratorHarness.CreateAsync(botCount: 3);
+        var message = await h.SayAsync("kino oder ausgang?");
+
+        var verdicts = await new BotDecisionEngine(h.Db, jev, new BotRankingOptions { CrowdStep = 0 }, NullLogger<BotDecisionEngine>.Instance,
+            random: new FixedRandom(roll)).DecideAsync(h.Chat.Id, message, h.Bots);
+
+        await Assert.That(verdicts.Count(v => v.Action == BotAction.Reply)).IsEqualTo(repliers);
+    }
+
+    private sealed class FixedRandom(double value) : Random
+    {
+        public override double NextDouble() => value;
+    }
+
+    [Test]
+    public async Task OnlyOneBot_AnswersAMessageWithASticker()
+    {
+        var p = new Dictionary<string, double> { ["GPT"] = 0.5, ["Claude"] = 0.6, ["Gemini"] = 0.3 };
+        var jev = new FakeJev(name => FakeJev.Chose(BotDecisionEngine.Sticker, p[name]));
+        using var h = await OrchestratorHarness.CreateAsync(botCount: 3);
+        var message = await h.SayAsync("I fell off my chair");
+
+        var verdicts = await DecideAsync(h, jev, message);
+
+        var stickers = verdicts.Where(v => v.StickerOnly).ToList();
+        await Assert.That(stickers.Select(v => v.Bot.Name)).IsEquivalentTo(["Claude"]);
+        await Assert.That(stickers[0].Action).IsEqualTo(BotAction.Reply);
+        await Assert.That(verdicts.Count(v => v.Action == BotAction.Reply)).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task ReplyCap_KeepsTheLikeliestRepliers()
     {
         var p = new Dictionary<string, double> { ["GPT"] = 0.7, ["Claude"] = 0.95, ["Gemini"] = 0.65, ["Llama"] = 0.9 };
@@ -442,7 +498,7 @@ public class BotDecisionEngineTests
         using var h = await OrchestratorHarness.CreateAsync(botCount: 4);
         var message = await h.SayAsync("everyone, dune: yes or no?");
 
-        var verdicts = await DecideAsync(h, jev, message, new BotRankingOptions { MaxReplies = 2 });
+        var verdicts = await DecideAsync(h, jev, message, new BotRankingOptions { MaxReplies = 2, CrowdJoinChance = 1 });
 
         await Assert.That(verdicts.Where(v => v.Action == BotAction.Reply).Select(v => v.Bot.Name)).IsEquivalentTo(["Claude", "Llama"]);
     }
@@ -496,11 +552,11 @@ public class BotDecisionEngineTests
     public async Task HealthDefaults_MatchTheIssue()
     {
         var options = BotRankingOptions.FromConfiguration(new ConfigurationBuilder().Build());
-        await Assert.That(options.CautiousHealth).IsEqualTo(0.5);
-        await Assert.That(options.SilentHealth).IsEqualTo(1.0);
+        await Assert.That(options.CautiousHealth).IsEqualTo(1.0);
+        await Assert.That(options.SilentHealth).IsEqualTo(1.6);
         await Assert.That(options.CautiousReplyThreshold).IsEqualTo(0.85);
         await Assert.That(options.CautiousMaxReplies).IsEqualTo(1);
-        await Assert.That(new NeuralDamage.Infrastructure.Services.BotBehaviorOptions().MaxBotMessagesPerPersonMessage).IsEqualTo(5);
+        await Assert.That(new NeuralDamage.Infrastructure.Services.BotBehaviorOptions().MaxBotMessagesPerPersonMessage).IsEqualTo(8);
     }
 
     [Test]
@@ -688,7 +744,8 @@ public class BotDecisionEngineTests
 
         var verdicts = await DecideAsync(h, jev, message, bots: h.Bots[..2]);
 
-        await Assert.That(verdicts.All(v => v.Action == BotAction.Reply)).IsTrue();
+        // Not directed at GPT alone, as a person's @mention would be: one bot takes the turn.
+        await Assert.That(verdicts.Count(v => v.Action == BotAction.Reply)).IsEqualTo(1);
     }
 
     [Test]
@@ -698,7 +755,7 @@ public class BotDecisionEngineTests
         using var h = await OrchestratorHarness.CreateAsync(botCount: 3);
         var message = await h.SayAsync("claude, gpt, whats up?");
 
-        var verdicts = await DecideAsync(h, jev, message);
+        var verdicts = await DecideAsync(h, jev, message, NoCrowding);
 
         await Assert.That(verdicts.All(v => v.Action == BotAction.Reply)).IsTrue();
     }

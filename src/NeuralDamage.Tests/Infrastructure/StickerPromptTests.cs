@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using NeuralDamage.Domain;
 using NeuralDamage.Infrastructure.Dtos;
 using NeuralDamage.Infrastructure.Services;
+using NeuralDamage.Infrastructure.Services.BotDecision;
 using NeuralDamage.Infrastructure.Services.Stickers;
 using NeuralDamage.Tests.Helpers;
 using NSubstitute;
@@ -194,5 +195,63 @@ public class StickerPromptTests
         await h.Orchestrator.ProcessMessageAsync(h.Chat.Id, trigger.Id);
 
         await Assert.That(await h.MessagesFromAsync(gpt)).IsEmpty();
+    }
+
+    [Test]
+    public async Task AStickerSentInTheLastFewMessages_IsNotSentAgain_TheTextIs()
+    {
+        using var h = await OrchestratorHarness.CreateAsync();
+        var gpt = h.Bots[0];
+        var cat = Sticker("cat-lol", "cat crying with laughter");
+        h.Db.Stickers.Add(cat);
+        await h.Db.SaveChangesAsync();
+        h.Db.Messages.Add(new Message { ChatId = h.Chat.Id, SenderUserId = h.User.Id, Content = "", StickerId = cat.Id, CreatedAt = DateTime.UtcNow.AddSeconds(-10) });
+        await h.Db.SaveChangesAsync();
+        h.Respond(gpt);
+        h.Reply("haha no way\n[sticker: cat-lol]");
+        var trigger = await h.SayAsync("I fell off my chair");
+
+        await h.Orchestrator.ProcessMessageAsync(h.Chat.Id, trigger.Id);
+
+        var sent = await h.MessagesFromAsync(gpt);
+        await Assert.That(sent.Select(m => m.Content)).IsEquivalentTo(["haha no way"]);
+        await Assert.That(sent.All(m => m.StickerId == null)).IsTrue();
+    }
+
+    [Test]
+    public async Task ABotJevPickedForASticker_SendsTheStickerAlone_AndNoWords()
+    {
+        using var h = await OrchestratorHarness.CreateAsync();
+        var gpt = h.Bots[0];
+        var cat = Sticker("cat-lol", "cat crying with laughter");
+        h.Db.Stickers.Add(cat);
+        await h.Db.SaveChangesAsync();
+        h.Decide((_, asked) => asked.Select(b => new BotVerdict(b, b.Id == gpt.Id ? BotAction.Reply : BotAction.Quiet, Probability: 0.5, StickerOnly: b.Id == gpt.Id)).ToList());
+        h.Reply("haha no way\n[sticker: cat-lol]");
+        var trigger = await h.SayAsync("I fell off my chair");
+
+        await h.Orchestrator.ProcessMessageAsync(h.Chat.Id, trigger.Id);
+
+        var sent = await h.MessagesFromAsync(gpt);
+        await Assert.That(sent.Count).IsEqualTo(1);
+        await Assert.That(sent[0].StickerId).IsEqualTo(cat.Id);
+        await Assert.That(sent[0].Content).IsEqualTo("");
+        await h.OpenRouter.Received().GenerateResponseAsync(Arg.Any<string>(), Arg.Any<double>(), Arg.Any<string>(),
+            Arg.Is<List<ChatMessage>>(t => t.Last().Content.Contains("Answer with a sticker only")), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task EveryReply_IsNudgedToSendStickers_WithAFewTheSystemPromptLeavesOut()
+    {
+        var catalog = new StickerCatalog(Enumerable.Range(0, StickerCatalog.PromptLimit + 20)
+            .Select(i => Sticker($"s{i:D3}", $"sticker {i}", uses: i)));
+
+        var suggested = catalog.Suggestions(new Random(1));
+        var hint = BotPromptBuilder.WithStickerHint(BotPromptBuilder.ChatLength, suggested);
+
+        await Assert.That(suggested.Count).IsEqualTo(StickerCatalog.SuggestionCount);
+        await Assert.That(suggested.Select(s => s.Name).Intersect(catalog.ForPrompt.Select(s => s.Name))).IsEmpty();
+        await Assert.That(hint).Contains("[sticker: name]");
+        await Assert.That(hint).Contains($"{suggested[0].Name} ({suggested[0].Description})");
     }
 }

@@ -32,6 +32,9 @@ public class MusicOptions
     /// <summary>How often a bot's post or story comes with a song.</summary>
     public double BotShare { get; set; } = 0.35;
 
+    /// <summary>A song a post or story played isn't picked again by a bot for this long.</summary>
+    public TimeSpan RepeatAfter { get; set; } = TimeSpan.FromDays(3);
+
     /// <summary>How many songs a bot is offered to pick from.</summary>
     public int ShortlistSize { get; set; } = 6;
 

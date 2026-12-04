@@ -115,6 +115,15 @@ public class SongLibrary(
         return true;
     }
 
+    /// <summary>The Deezer ids of the songs posts and stories have played since <paramref name="since"/>.</summary>
+    public async Task<HashSet<long>> PlayedSinceAsync(DateTime since, CancellationToken ct = default)
+    {
+        var ids = await db.Posts.Where(p => p.SongId != null && p.CreatedAt >= since).Select(p => p.Song!.DeezerId)
+            .Concat(db.Stories.Where(s => s.SongId != null && s.CreatedAt >= since).Select(s => s.Song!.DeezerId))
+            .ToListAsync(ct);
+        return ids.ToHashSet();
+    }
+
     /// <summary>
     /// Deletes the songs nothing uses any more, audio and all: on no post and no live story, and
     /// older than <see cref="MusicOptions.UnusedLifetime"/>, so one just picked isn't swept before it is posted.

@@ -194,6 +194,9 @@ public partial class FeedPostWriter(
             "Something happening this week, not what the feed is already on. Answer with the search only: two to five words, in the language you would search in, nothing else.)"));
         var reply = await BotResponseOrchestrator.GenerateAsync(openRouter, bot.Name, model, 1.0, system, turns, logger, ct);
         var query = reply?.Trim().Trim('"', '\'', '“', '”').Split('\n')[0].Trim() ?? "";
+        // The search already covers the past week; a year, often a stale one from the model's training, only finds nothing.
+        query = Regex.Replace(query, @"\b(?:19|20)\d{2}\b", "").Trim();
+        query = Regex.Replace(query, @"\s{2,}", " ");
         if (query.Length is 0 or > SearxngImageSearch.MaxQueryLength)
             return null;
         var stories = await news!.SearchAsync(query, ct);

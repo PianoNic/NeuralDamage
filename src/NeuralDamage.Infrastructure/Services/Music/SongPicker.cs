@@ -8,10 +8,11 @@ using NeuralDamage.Infrastructure.Services.Memory;
 namespace NeuralDamage.Infrastructure.Services.Music;
 
 /// <summary>
-/// Picks the song a bot's post or story plays. Bots don't pick freely, since weak models name
-/// songs that don't exist: the server makes a shortlist (songs matching the post's words, then the
-/// chart) and the bot answers with a number from it, or names a real song, which has to be found on
-/// Deezer. An answer that is neither gets the first song of the list.
+/// Picks the song a bot's post or story plays. The bot names the song it would pick itself, which
+/// has to be found on Deezer, since weak models name songs that don't exist; or it takes a number
+/// from a shortlist (songs matching the post's words, then the chart). A song a post or story
+/// played lately is never picked again, and an answer that is neither gets no song: falling back
+/// to the first of the list put the top of the chart on every other post.
 /// </summary>
 public partial class SongPicker(
     IDeezerClient deezer,
@@ -32,9 +33,11 @@ public partial class SongPicker(
     /// <param name="what">What the post or story says and shows.</param>
     public async Task<(Guid SongId, int? Start)?> PickAsync(Bot bot, string what, CancellationToken ct = default)
     {
-        var shortlist = await ShortlistAsync(what, ct);
-        if (shortlist.Count == 0)
-            return null;
+        var played = await library.PlayedSinceAsync(DateTime.UtcNow - _options.RepeatAfter, ct);
+        var shortlist = (await ShortlistAsync(what, ct, spare: played.Count))
+            .Where(t => !played.Contains(t.Id))
+            .Take(Math.Max(1, _options.ShortlistSize))
+            .ToList();
 
         var reply = await BotResponseOrchestrator.GenerateAsync(openRouter, bot.Name, posts.ModelFor(bot), Math.Min(bot.Temperature, 1.0),
             BotPromptBuilder.Character(bot), [new ChatMessage("user", Ask(what, shortlist))], logger, ct);
@@ -44,8 +47,16 @@ public partial class SongPicker(
 
         var track = index is { } i ? shortlist[i - 1] : null;
         if (track is null && named is { } song)
-            track = Matching(await deezer.SearchAsync($"{song.Artist} {song.Title}", 5, ct), song.Artist, song.Title);
-        track ??= shortlist[0];
+        {
+            // Asked for "Artist - Title", models still write the title first now and then.
+            var found = await deezer.SearchAsync($"{song.Artist} {song.Title}", 5, ct);
+            track = Matching(found, song.Artist, song.Title) ?? Matching(found, song.Title, song.Artist);
+        }
+        if (track is null || played.Contains(track.Id))
+        {
+            logger.LogInformation("Bot {BotName} named no song Deezer has, or one played lately: {Reply}", bot.Name, reply);
+            return null;
+        }
 
         if (await library.AddAsync(track.Id, wantFull: false, ct) is not { } stored)
             return null;
@@ -57,9 +68,10 @@ public partial class SongPicker(
     /// The songs a bot picks from: Deezer's best matches for the post's words, then what is popular
     /// now, each only once, at most <see cref="MusicOptions.ShortlistSize"/>.
     /// </summary>
-    public async Task<List<DeezerTrack>> ShortlistAsync(string what, CancellationToken ct = default)
+    /// <param name="spare">Ask for this many more (up to 20), for the caller to leave out the ones played lately.</param>
+    public async Task<List<DeezerTrack>> ShortlistAsync(string what, CancellationToken ct = default, int spare = 0)
     {
-        var size = Math.Max(1, _options.ShortlistSize);
+        var size = Math.Max(1, _options.ShortlistSize) + Math.Clamp(spare, 0, 20);
         var matching = Keywords(what) is { Length: > 0 } words ? await deezer.SearchAsync(words, size, ct) : [];
         var chart = await deezer.ChartAsync(size, ct);
         return matching.Take((size + 1) / 2).Concat(chart).Concat(matching.Skip((size + 1) / 2))
@@ -76,10 +88,12 @@ public partial class SongPicker(
             You're adding a song to this, which you're about to post:
             {what.Trim()}
 
-            Songs you could add:
+            Name the song you'd really put on it: a real song that fits the post and your own taste, the music you'd actually listen to, as "Artist - Title". Not just whatever is in the charts.
+
+            Or one of these, by its number:
             {songs}
 
-            Answer with the number of the one that fits best, the way you'd pick it. If none of them is you, name one real, well-known song that is, as "Artist - Title". Answer 0 for no song. Only the number or the song, nothing else.
+            Answer 0 for no song. Only the song or the number, nothing else.
             """;
     }
 
@@ -92,10 +106,10 @@ public partial class SongPicker(
         if (LeadingNumber().Match(text) is { Success: true } number && int.TryParse(number.Groups[1].Value, out var n) && n >= 0 && n <= count)
             return (n, null);
         var line = text.Split('\n', StringSplitOptions.RemoveEmptyEntries)[0].Trim().Trim('"', '*');
-        var dash = line.IndexOf(" - ", StringComparison.Ordinal);
-        if (dash > 0 && dash < line.Length - 3)
-            return (null, (line[..dash].Trim(), line[(dash + 3)..].Trim().Trim('"')));
-        return (null, null);
+        // Models write "-", "–" or "—" between the two, and quote the title.
+        if (SongDash().Match(line) is not { Success: true } dash || dash.Index == 0 || dash.Index + dash.Length >= line.Length)
+            return (null, null);
+        return (null, (line[..dash.Index].Trim().Trim('"', '“', '”'), line[(dash.Index + dash.Length)..].Trim().Trim('"', '“', '”')));
     }
 
     /// <summary>The first result that really is the song named: its artist and title both match.</summary>
@@ -116,6 +130,9 @@ public partial class SongPicker(
     /// <summary>A few telling words from the post, longest first, for the search.</summary>
     public static string Keywords(string what) =>
         string.Join(' ', BotMemories.Words(what).Where(w => w.Length >= 4 && !w.All(char.IsDigit)).OrderByDescending(w => w.Length).Take(3));
+
+    [GeneratedRegex(@"\s[-–—]\s")]
+    private static partial Regex SongDash();
 
     [GeneratedRegex(@"^#?\s*(\d{1,2})\b")]
     private static partial Regex LeadingNumber();

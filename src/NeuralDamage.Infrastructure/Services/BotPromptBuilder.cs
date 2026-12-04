@@ -137,6 +137,21 @@ public static class BotPromptBuilder
     public const string ChatLength =
         "Keep it short, like a real text: one or two short sentences, often just a few words, even if your character usually talks at length. No paragraphs.";
 
+    /// <summary>
+    /// <paramref name="instruction"/> with a nudge to send a sticker, and a few
+    /// more to pick from. Listed in the system prompt alone, far from the
+    /// answer, the stickers were almost never used.
+    /// </summary>
+    public static string WithStickerHint(string instruction, IReadOnlyList<BotSticker> more) =>
+        $"{instruction} Now and then, when a sticker says it better than words, send one as [sticker: name] on its own line, alone or after your text; not every time.{More(more, "Besides your list")}";
+
+    /// <summary>The note's instruction when the bot answers with a sticker and nothing else.</summary>
+    public static string StickerOnly(IReadOnlyList<BotSticker> more) =>
+        $"Answer with a sticker only, no words: just [sticker: name], the one from your list that fits best.{More(more, "You could also use")}";
+
+    private static string More(IReadOnlyList<BotSticker> stickers, string lead) =>
+        stickers.Count == 0 ? "" : $" {lead}: {string.Join("; ", stickers.Select(s => $"{s.Name} ({Cut(s.Description, 80)})"))}.";
+
     /// <summary>"You are Rex: a grumpy pirate who hates landlubbers. Stay fully in character."</summary>
     public static string Reminder(Bot bot)
     {

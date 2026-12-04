@@ -23,6 +23,8 @@ public static partial class BotReplyFormatter
             .Select(StripDashes)
             .Select(p => RepeatedSymbol().Replace(p, "$1$1$1"))
             .Where(p => p.Length > 0)
+            // Before counting: "(rolls eyes)" must not take one of the few parts.
+            .Where(p => !IsFiller(p))
             .ToList();
 
         if (parts.Count > maxParts && maxParts > 0)

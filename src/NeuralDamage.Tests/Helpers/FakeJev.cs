@@ -46,7 +46,7 @@ public sealed class FakeJev(Func<string, DecisionAnswer?>? answer = null) : IDec
     public static DecisionAnswer Chose(string choice, double p)
     {
         var rest = choice == BotDecisionEngine.Quiet ? BotDecisionEngine.Reply : BotDecisionEngine.Quiet;
-        var probabilities = BotDecisionEngine.Criteria.Keys.ToDictionary(k => k, k => k == choice ? p : k == rest ? 1 - p : 0);
+        var probabilities = BotDecisionEngine.ChatCriteria.Keys.ToDictionary(k => k, k => k == choice ? p : k == rest ? 1 - p : 0);
         return new DecisionAnswer("choice", null, choice, p, probabilities);
     }
 
@@ -66,7 +66,7 @@ public sealed class FakeJev(Func<string, DecisionAnswer?>? answer = null) : IDec
         services.AddScoped<IBotDecisionEngine>(sp => new BotDecisionEngine(
             sp.GetRequiredService<NeuralDamageDbContext>(),
             this,
-            ranking ?? new BotRankingOptions(),
+            ranking ?? new BotRankingOptions { CrowdJoinChance = 1 },
             logger ?? NullLogger<BotDecisionEngine>.Instance,
             sp.GetService<IOptions<BotBehaviorOptions>>()));
 }

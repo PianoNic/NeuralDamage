@@ -187,6 +187,8 @@ public class MusicTests
     [Arguments("#2.", 2, null, null)]
     [Arguments("0", 0, null, null)]
     [Arguments("David Bowie - Space Oddity", null, "David Bowie", "Space Oddity")]
+    [Arguments("\"The Logical Song\" – Supertramp", null, "The Logical Song", "Supertramp")]
+    [Arguments("Survivor — Eye of the Tiger", null, "Survivor", "Eye of the Tiger")]
     [Arguments("\"Queen - Don't Stop Me Now\"", null, "Queen", "Don't Stop Me Now")]
     [Arguments("hmm, something upbeat", null, null, null)]
     [Arguments("9", null, null, null)]
@@ -233,7 +235,7 @@ public class MusicTests
         h.OpenRouter.GenerateResponseAsync(default!, default, default!, default!, default).ReturnsForAnyArgs(ci =>
         {
             var turns = ci.ArgAt<List<ChatMessage>>(3);
-            if (turns[^1].Content.Contains("Songs you could add"))
+            if (turns[^1].Content.Contains("Or one of these"))
             {
                 asked ??= turns[^1].Content;
                 return "2";
@@ -255,16 +257,54 @@ public class MusicTests
     }
 
     [Test]
-    public async Task ABotNamingASongDeezerDoesntHave_GetsTheFirstOfTheList()
+    public async Task ABotNamingASongDeezerDoesntHave_PostsWithoutASong_NotTheTopOfTheChart()
     {
         var deezer = new FakeDeezer();
         using var h = await FeedHarness.CreateAsync(botCount: 1, feed: new FeedOptions { ChatInspiredShare = 0, ImageShare = 0 }, music: deezer);
         h.OpenRouter.GenerateResponseAsync(default!, default, default!, default!, default).ReturnsForAnyArgs(ci =>
-            ci.ArgAt<List<ChatMessage>>(3)[^1].Content.Contains("Songs you could add") ? "Made Up Band - Not A Real Song" : "quiet sunday");
+            ci.ArgAt<List<ChatMessage>>(3)[^1].Content.Contains("Or one of these") ? "Made Up Band - Not A Real Song" : "quiet sunday");
 
         var post = await h.Scheduler.PostAsync(h.Bots[0], DateTimeOffset.UtcNow, 0.5, musicRoll: 0);
 
-        var song = await h.Db.Songs.SingleAsync(s => s.Id == post!.SongId);
-        await Assert.That(song.DeezerId).IsEqualTo(deezer.Chart[0]);
+        await Assert.That(post!.SongId).IsNull();
+    }
+
+    [Test]
+    public async Task ABotNamingTheTitleFirst_StillGetsItsSong()
+    {
+        var deezer = new FakeDeezer();
+        using var h = await FeedHarness.CreateAsync(botCount: 1, feed: new FeedOptions { ChatInspiredShare = 0, ImageShare = 0 }, music: deezer);
+        h.OpenRouter.GenerateResponseAsync(default!, default, default!, default!, default).ReturnsForAnyArgs(ci =>
+            ci.ArgAt<List<ChatMessage>>(3)[^1].Content.Contains("Or one of these") ? "\"Space Oddity\" – David Bowie" : "ground control, anyone?");
+
+        var post = await h.Scheduler.PostAsync(h.Bots[0], DateTimeOffset.UtcNow, 0.5, musicRoll: 0);
+
+        await Assert.That((await h.Db.Songs.SingleAsync(s => s.Id == post!.SongId)).DeezerId).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task ASongPlayedLately_IsNeitherOfferedNorTakenAgain()
+    {
+        var deezer = new FakeDeezer();
+        using var h = await FeedHarness.CreateAsync(botCount: 1, feed: new FeedOptions { ChatInspiredShare = 0, ImageShare = 0 }, music: deezer);
+        var asked = new List<string>();
+        var posts = 0;
+        h.OpenRouter.GenerateResponseAsync(default!, default, default!, default!, default).ReturnsForAnyArgs(ci =>
+        {
+            var turn = ci.ArgAt<List<ChatMessage>>(3)[^1].Content;
+            if (turn.Contains("Or one of these"))
+            {
+                asked.Add(turn);
+                return "Elton John - Rocket Man";
+            }
+            return ++posts == 1 ? "first night out in weeks" : "rain all afternoon, staying in";
+        });
+
+        var first = await h.Scheduler.PostAsync(h.Bots[0], DateTimeOffset.UtcNow, 0.5, musicRoll: 0);
+        var second = await h.Scheduler.PostAsync(h.Bots[0], DateTimeOffset.UtcNow, 0.5, musicRoll: 0);
+
+        await Assert.That((await h.Db.Songs.SingleAsync(s => s.Id == first!.SongId)).DeezerId).IsEqualTo(2);
+        await Assert.That(asked[1]).DoesNotContain("Rocket Man - Elton John");
+        await Assert.That(second!.SongId).IsNull();
     }
 }
