@@ -83,7 +83,8 @@ builder.Services.AddScoped<FeedPostWriter>(sp => new FeedPostWriter(
     sp.GetRequiredService<ILogger<FeedPostWriter>>(),
     sp.GetRequiredService<IOptions<FeedOptions>>(),
     sp.GetRequiredService<BotClock>(),
-    sp.GetRequiredService<IOptions<MemoryOptions>>()));
+    sp.GetRequiredService<IOptions<MemoryOptions>>(),
+    sp.GetRequiredService<NewsSearch>()));
 builder.Services.AddSingleton<FeedQueue>();
 builder.Services.AddSingleton<IFeedQueue>(sp => sp.GetRequiredService<FeedQueue>());
 builder.Services.AddSingleton(sp => new FeedConversation(
@@ -120,6 +121,7 @@ builder.Services.AddHostedService<StorySweeper>();
 // Pictures from the web: searched with a self-hosted SearXNG (ImageSearch:BaseUrl), fetched only from public addresses.
 builder.Services.Configure<ImageSearchOptions>(builder.Configuration.GetSection(ImageSearchOptions.SectionName));
 builder.Services.AddHttpClient<IWebImageSearch, SearxngImageSearch>();
+builder.Services.AddHttpClient<NewsSearch>();
 builder.Services.AddSingleton(sp => new SafeImageFetcher(
     new HttpMessageInvoker(SafeImageFetcher.CreateHandler()),
     sp.GetRequiredService<ILogger<SafeImageFetcher>>()));

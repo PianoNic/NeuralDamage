@@ -167,7 +167,7 @@ public class FeedScheduler(
                 if (await StoryAsync(bot, now, ct, imageRoll: random(), musicRoll: random()) is { } story)
                     tick.Stories.Add(story);
             }
-            else if (await PostAsync(bot, now, random(), ct, imageRoll: random(), musicRoll: random()) is { } post)
+            else if (await PostAsync(bot, now, random(), ct, imageRoll: random(), musicRoll: random(), newsRoll: random()) is { } post)
             {
                 tick.Posts.Add(post);
             }
@@ -206,7 +206,7 @@ public class FeedScheduler(
         var now = _time.GetUtcNow();
         return story
             ? await StoryAsync(bot, now, ct, imageRoll: random(), musicRoll: random()) is not null
-            : await PostAsync(bot, now, random(), ct, imageRoll: random(), musicRoll: random()) is not null;
+            : await PostAsync(bot, now, random(), ct, imageRoll: random(), musicRoll: random(), newsRoll: random()) is not null;
     }
 
     /// <summary>Has <paramref name="bot"/> make a story now; null when its spec was dropped.</summary>
@@ -225,7 +225,8 @@ public class FeedScheduler(
     /// </summary>
     /// <param name="imageRoll">A random number in [0, 1): below <see cref="FeedOptions.ImageShare"/> the bot is offered a picture.</param>
     /// <param name="musicRoll">A random number in [0, 1): below <see cref="MusicOptions.BotShare"/> the post comes with a song.</param>
-    public async Task<Post?> PostAsync(Bot bot, DateTimeOffset now, double roll, CancellationToken ct = default, double imageRoll = 1, double musicRoll = 1)
+    /// <param name="newsRoll">A random number in [0, 1): below <see cref="FeedOptions.NewsShare"/> a post that reacts to no chat is about the news.</param>
+    public async Task<Post?> PostAsync(Bot bot, DateTimeOffset now, double roll, CancellationToken ct = default, double imageRoll = 1, double musicRoll = 1, double newsRoll = 1)
     {
         using var scope = scopes.CreateScope();
         var services = scope.ServiceProvider;
@@ -238,7 +239,7 @@ public class FeedScheduler(
 
         var web = services.GetService<WebImageStore>();
         var canSearch = web is { IsEnabled: true };
-        var draft = await writer.WriteAsync(bot, now, roll, ct, offerImage, canGenerate, canSearch);
+        var draft = await writer.WriteAsync(bot, now, roll, ct, offerImage, canGenerate, canSearch, newsRoll);
         if (draft is null)
         {
             logger.LogInformation("Bot {BotName} had nothing to post", bot.Name);

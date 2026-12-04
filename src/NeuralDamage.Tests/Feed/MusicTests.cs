@@ -229,15 +229,17 @@ public class MusicTests
         var deezer = new FakeDeezer();
         using var h = await FeedHarness.CreateAsync(botCount: 1, feed: new FeedOptions { ChatInspiredShare = 0, ImageShare = 0 }, music: deezer);
         string? asked = null;
+        var posts = 0;
         h.OpenRouter.GenerateResponseAsync(default!, default, default!, default!, default).ReturnsForAnyArgs(ci =>
         {
             var turns = ci.ArgAt<List<ChatMessage>>(3);
             if (turns[^1].Content.Contains("Songs you could add"))
             {
-                asked = turns[^1].Content;
+                asked ??= turns[^1].Content;
                 return "2";
             }
-            return "off to the moon tonight";
+            // The second post must differ, or it would echo the first one on the feed.
+            return ++posts == 1 ? "off to the moon tonight" : "pancakes for dinner again";
         });
 
         var post = await h.Scheduler.PostAsync(h.Bots[0], DateTimeOffset.UtcNow, 0.5, musicRoll: 0);

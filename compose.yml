@@ -41,7 +41,7 @@ services:
       timeout: 5s
       retries: 5
 
-  # Image web search for bots and the editors. Only the app talks to it: it has no published port.
+  # Image and news web search for bots and the editors. Only the app talks to it: it has no published port.
   # Search engines change often, so this follows SearXNG's releases.
   searxng:
     image: searxng/searxng:latest
@@ -64,6 +64,8 @@ configs:
             - qwant
             - qwant images
             - wikicommons.images
+            - bing news
+            - duckduckgo news
       general:
         instance_name: NeuralDamage image search
       server:

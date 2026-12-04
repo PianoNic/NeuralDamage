@@ -294,6 +294,35 @@ public class WebImageSearchTests
     }
 
     [Test]
+    public async Task Ranking_NeverUsesStockPhotoOrShopSites()
+    {
+        var stock = new WebImageResult("Man On Recliner", new Uri("https://image.shutterstock.com/x.jpg"), null, new Uri("https://www.shutterstock.com/x"), 1500, 1500, "test");
+        var shop = new WebImageResult("Tumbler", new Uri("https://cdn.example.com/t.jpg"), null, new Uri("https://www.etsy.com/listing/1"), 1500, 1500, "test");
+
+        var ranked = WebImagePicker.Rank([stock, shop, R("real", 1080, 1350)], 0.8).Select(r => r.Title).ToList();
+
+        await Assert.That(ranked).IsEquivalentTo(["real"]);
+    }
+
+    [Test]
+    public async Task TheNewsSearch_ReadsTitlesSourcesAndLinks_OncePerTitle()
+    {
+        using var json = System.Text.Json.JsonDocument.Parse("""
+            {"results":[
+              {"url":"https://news.example.com/f1","title":"Verstappen skips the drivers' dinner","content":"A death in the family.","metadata":"7 minutes ago | Sky Sports"},
+              {"url":"https://other.example.com/f1","title":"Verstappen skips the drivers' dinner"},
+              {"url":"not a url","title":"Broken"},
+              {"url":"https://news.example.com/ch","title":"OECD expects steady growth for Switzerland"}]}
+            """);
+
+        var stories = NewsSearch.Parse(json.RootElement);
+
+        await Assert.That(stories.Select(s => s.Title)).IsEquivalentTo(["Verstappen skips the drivers' dinner", "OECD expects steady growth for Switzerland"]);
+        await Assert.That(stories[0].Source).IsEqualTo("7 minutes ago | Sky Sports");
+        await Assert.That(stories[0].Summary).IsEqualTo("A death in the family.");
+    }
+
+    [Test]
     public async Task TheBestThatFetches_IsUsed_BrokenAndTinyOnesAreSkipped()
     {
         var web = new FakeWeb()

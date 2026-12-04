@@ -163,10 +163,26 @@ public static class WebImagePicker
     /// <summary>How many results are tried before giving up.</summary>
     public const int MaxTries = 5;
 
-    /// <summary>The results worth trying, best first, for a picture of <paramref name="aspect"/> (width / height).</summary>
+    /// <summary>
+    /// Sites whose pictures are watermarked stock previews, clip art or
+    /// product shots: they make a post look fake, so they are never used.
+    /// </summary>
+    public static readonly string[] StockHosts =
+    [
+        "shutterstock.", "istockphoto.", "gettyimages.", "alamy.", "dreamstime.", "stock.adobe.", "depositphotos.", "123rf.",
+        "freepik.", "vecteezy.", "pngtree.", "canstockphoto.", "bigstockphoto.", "pond5.", "storyblocks.", "pikbest.", "lovepik.",
+        "etsy.", "amazon.", "aliexpress.", "ebay.", "made-in-china.", "alibaba.", "temu.",
+    ];
+
+    /// <summary>The picture or the page it is on is on one of <see cref="StockHosts"/>.</summary>
+    public static bool IsStock(WebImageResult result) =>
+        StockHosts.Any(h => result.SourceUrl.Host.Contains(h, StringComparison.OrdinalIgnoreCase) || result.ImageUrl.Host.Contains(h, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The results worth trying, best first, for a picture of <paramref name="aspect"/> (width / height); never stock.</summary>
     public static List<WebImageResult> Rank(IEnumerable<WebImageResult> results, double aspect) =>
         results
             .Select((r, i) => (Result: r, Index: i))
+            .Where(x => !IsStock(x.Result))
             .Where(x => x.Result.Width is not { } w || x.Result.Height is not { } h || Math.Min(w, h) >= MinSide)
             .OrderByDescending(x => Score(x.Result, aspect))
             .ThenBy(x => x.Index)
