@@ -198,6 +198,27 @@ public class StickerPromptTests
     }
 
     [Test]
+    public async Task AStickerSentInTheLastFewMessages_IsNotSentAgain_TheTextIs()
+    {
+        using var h = await OrchestratorHarness.CreateAsync();
+        var gpt = h.Bots[0];
+        var cat = Sticker("cat-lol", "cat crying with laughter");
+        h.Db.Stickers.Add(cat);
+        await h.Db.SaveChangesAsync();
+        h.Db.Messages.Add(new Message { ChatId = h.Chat.Id, SenderUserId = h.User.Id, Content = "", StickerId = cat.Id, CreatedAt = DateTime.UtcNow.AddSeconds(-10) });
+        await h.Db.SaveChangesAsync();
+        h.Respond(gpt);
+        h.Reply("haha no way\n[sticker: cat-lol]");
+        var trigger = await h.SayAsync("I fell off my chair");
+
+        await h.Orchestrator.ProcessMessageAsync(h.Chat.Id, trigger.Id);
+
+        var sent = await h.MessagesFromAsync(gpt);
+        await Assert.That(sent.Select(m => m.Content)).IsEquivalentTo(["haha no way"]);
+        await Assert.That(sent.All(m => m.StickerId == null)).IsTrue();
+    }
+
+    [Test]
     public async Task ABotJevPickedForASticker_SendsTheStickerAlone_AndNoWords()
     {
         using var h = await OrchestratorHarness.CreateAsync();

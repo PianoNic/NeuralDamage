@@ -10,6 +10,9 @@ public static class InstantBotOptions
     {
         ReadDelayMin = TimeSpan.Zero,
         ReadDelayMax = TimeSpan.Zero,
+        BotTurnDelayMin = TimeSpan.Zero,
+        BotTurnDelayMax = TimeSpan.Zero,
+        ReadingMax = TimeSpan.Zero,
         TypingMin = TimeSpan.Zero,
         TypingMax = TimeSpan.Zero,
         TypingHeartbeat = TimeSpan.Zero,

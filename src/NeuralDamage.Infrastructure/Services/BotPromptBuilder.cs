@@ -143,7 +143,7 @@ public static class BotPromptBuilder
     /// answer, the stickers were almost never used.
     /// </summary>
     public static string WithStickerHint(string instruction, IReadOnlyList<BotSticker> more) =>
-        $"{instruction} When a sticker says it better, send one as [sticker: name] on its own line, alone or after your text.{More(more, "Besides your list")}";
+        $"{instruction} Now and then, when a sticker says it better than words, send one as [sticker: name] on its own line, alone or after your text; not every time.{More(more, "Besides your list")}";
 
     /// <summary>The note's instruction when the bot answers with a sticker and nothing else.</summary>
     public static string StickerOnly(IReadOnlyList<BotSticker> more) =>

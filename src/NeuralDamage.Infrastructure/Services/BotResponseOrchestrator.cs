@@ -135,7 +135,9 @@ public class BotResponseOrchestrator(
             if (round.CompactBefore is { } before)
                 _ = scope.ServiceProvider.GetService<IChatCompactor>()?.Schedule(chatId, before);
 
-            var chained = replies.Where(r => r.Count > 0).Select(r => r[^1]).OrderBy(m => m.CreatedAt).ToList();
+            // Only the newest reply carries the conversation on: queuing every
+            // one let each start a thread of its own, and the bots fanned out.
+            var chained = replies.Where(r => r.Count > 0).Select(r => r[^1]).OrderBy(m => m.CreatedAt).TakeLast(1).ToList();
             await ChainAsync(scope.ServiceProvider, chatId, chained, depth + 1, cts.Token);
         }
         catch (OperationCanceledException)
@@ -183,7 +185,12 @@ public class BotResponseOrchestrator(
     {
         try
         {
-            await Task.Delay(BotBehaviorOptions.Between(_options.ReadDelayMin, _options.ReadDelayMax), ct);
+            // Read the message, then a moment to think: longer before answering
+            // a bot, since nobody fires back within a second.
+            var pause = round.Message.SenderBotId is null
+                ? BotBehaviorOptions.Between(_options.ReadDelayMin, _options.ReadDelayMax)
+                : BotBehaviorOptions.Between(_options.BotTurnDelayMin, _options.BotTurnDelayMax);
+            await Task.Delay(_options.ReadingTime(round.Message.Content.Length) + pause, ct);
 
             using var scope = scopeFactory.CreateScope();
             var services = scope.ServiceProvider;
@@ -267,7 +274,8 @@ public class BotResponseOrchestrator(
     {
         var (chatId, message) = (round.ChatId, round.Message);
         using var typingCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var typing = KeepTypingAsync(notifications, chatId, bot, typingCts.Token);
+        // A sticker is one tap: nobody sees the bot typing for it.
+        var typing = stickerOnly ? Task.CompletedTask : KeepTypingAsync(notifications, chatId, bot, typingCts.Token);
         var sinceTypingStarted = Stopwatch.StartNew();
 
         try
@@ -339,6 +347,9 @@ public class BotResponseOrchestrator(
             // A text the bot decided to send someone directly leaves the reply here and goes to their direct chat.
             var (forChat, textDirectly) = BotDirectMessages.Extract(responseText);
             var parts = forChat.Length == 0 ? [] : ToParts(forChat, bot.Name, round.Stickers);
+            // The same sticker twice in a few messages reads like a bot on repeat.
+            var recentStickers = recentMessages.TakeLast(10).Where(m => m.StickerId != null).Select(m => m.StickerId!.Value).ToHashSet();
+            parts = parts.Where(p => p.Sticker is null || !recentStickers.Contains(p.Sticker.Id)).ToList();
             // Jev picked a sticker for this bot: words would be one more reply in the crowd.
             if (stickerOnly)
                 parts = parts.Where(p => p.Sticker is not null).Take(1).ToList();
@@ -384,7 +395,9 @@ public class BotResponseOrchestrator(
                     // Keep typing for about as long as a person would need for this
                     // part. Generating the first one already took a while, and that
                     // counts: a slow model does not then also type slowly.
-                    var remaining = _options.TypingTime(parts[i].Text.Length) - (i == 0 ? sinceTypingStarted.Elapsed : TimeSpan.Zero);
+                    // A sticker goes out at once, being a tap rather than typing.
+                    var remaining = parts[i].Sticker is not null ? TimeSpan.Zero
+                        : _options.TypingTime(parts[i].Text.Length) - (i == 0 ? sinceTypingStarted.Elapsed : TimeSpan.Zero);
                     if (remaining > TimeSpan.Zero)
                         await Task.Delay(remaining, ct);
 

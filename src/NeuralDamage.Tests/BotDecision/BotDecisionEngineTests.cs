@@ -16,7 +16,7 @@ namespace NeuralDamage.Tests.BotDecision;
 public class BotDecisionEngineTests
 {
     private static BotDecisionEngine Engine(OrchestratorHarness h, FakeJev jev, BotRankingOptions? ranking = null) =>
-        new(h.Db, jev, ranking ?? new BotRankingOptions(), NullLogger<BotDecisionEngine>.Instance);
+        new(h.Db, jev, ranking ?? new BotRankingOptions { CrowdJoinChance = 1 }, NullLogger<BotDecisionEngine>.Instance);
 
     private static async Task<List<BotVerdict>> DecideAsync(OrchestratorHarness h, FakeJev jev, Message message, BotRankingOptions? ranking = null, List<Bot>? bots = null)
     {
@@ -182,8 +182,8 @@ public class BotDecisionEngineTests
 
     /// <summary>GPT and Claude want to answer a bot's message with <paramref name="p"/>; Gemini laughs.</summary>
     [Test]
-    [Arguments(0.0, 0.8, 2)]
-    [Arguments(0.99, 0.6, 2)]
+    [Arguments(0.0, 0.8, 1)]
+    [Arguments(0.99, 0.6, 1)]
     [Arguments(1.0, 0.9, 1)]
     [Arguments(1.3, 0.84, 0)]
     [Arguments(1.59, 0.85, 1)]
@@ -217,7 +217,7 @@ public class BotDecisionEngineTests
     [Test]
     public async Task HealthBoundaries_AreConfigurable()
     {
-        var ranking = new BotRankingOptions { CautiousHealth = 0.3, SilentHealth = 0.8, CautiousReplyThreshold = 0.7, CautiousMaxReplies = 2, CrowdStep = 0 };
+        var ranking = new BotRankingOptions { CautiousHealth = 0.3, SilentHealth = 0.8, CautiousReplyThreshold = 0.7, CautiousMaxReplies = 2, CrowdStep = 0, CrowdJoinChance = 1 };
         using var h = await OrchestratorHarness.CreateAsync(botCount: 3);
         await h.SayAsync("pizza?", at: DateTime.UtcNow.AddSeconds(-30));
         var message = await h.SayAsync("pineapple", asBot: h.Bots[2]);
@@ -407,7 +407,7 @@ public class BotDecisionEngineTests
     }
 
     /// <summary>For tests about something else, where several bots answer at once.</summary>
-    private static readonly BotRankingOptions NoCrowding = new() { CrowdStep = 0 };
+    private static readonly BotRankingOptions NoCrowding = new() { CrowdStep = 0, CrowdJoinChance = 1 };
 
     [Test]
     public async Task Crowding_EachExtraReplierHasToBeKeener()
@@ -455,6 +455,26 @@ public class BotDecisionEngineTests
     }
 
     [Test]
+    [Arguments(0.2, 3)]
+    [Arguments(0.5, 1)]
+    public async Task ABotPastTheFirst_JoinsInOnlyByChance(double roll, int repliers)
+    {
+        var jev = new FakeJev(_ => FakeJev.Chose(Reply, 0.95));
+        using var h = await OrchestratorHarness.CreateAsync(botCount: 3);
+        var message = await h.SayAsync("kino oder ausgang?");
+
+        var verdicts = await new BotDecisionEngine(h.Db, jev, new BotRankingOptions { CrowdStep = 0 }, NullLogger<BotDecisionEngine>.Instance,
+            random: new FixedRandom(roll)).DecideAsync(h.Chat.Id, message, h.Bots);
+
+        await Assert.That(verdicts.Count(v => v.Action == BotAction.Reply)).IsEqualTo(repliers);
+    }
+
+    private sealed class FixedRandom(double value) : Random
+    {
+        public override double NextDouble() => value;
+    }
+
+    [Test]
     public async Task OnlyOneBot_AnswersAMessageWithASticker()
     {
         var p = new Dictionary<string, double> { ["GPT"] = 0.5, ["Claude"] = 0.6, ["Gemini"] = 0.3 };
@@ -478,7 +498,7 @@ public class BotDecisionEngineTests
         using var h = await OrchestratorHarness.CreateAsync(botCount: 4);
         var message = await h.SayAsync("everyone, dune: yes or no?");
 
-        var verdicts = await DecideAsync(h, jev, message, new BotRankingOptions { MaxReplies = 2 });
+        var verdicts = await DecideAsync(h, jev, message, new BotRankingOptions { MaxReplies = 2, CrowdJoinChance = 1 });
 
         await Assert.That(verdicts.Where(v => v.Action == BotAction.Reply).Select(v => v.Bot.Name)).IsEquivalentTo(["Claude", "Llama"]);
     }
@@ -724,7 +744,8 @@ public class BotDecisionEngineTests
 
         var verdicts = await DecideAsync(h, jev, message, bots: h.Bots[..2]);
 
-        await Assert.That(verdicts.All(v => v.Action == BotAction.Reply)).IsTrue();
+        // Not directed at GPT alone, as a person's @mention would be: one bot takes the turn.
+        await Assert.That(verdicts.Count(v => v.Action == BotAction.Reply)).IsEqualTo(1);
     }
 
     [Test]

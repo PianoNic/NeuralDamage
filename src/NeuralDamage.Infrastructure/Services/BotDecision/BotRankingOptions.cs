@@ -59,6 +59,13 @@ public record BotRankingOptions
     public double CrowdStep { get; init; } = 0.2;
 
     /// <summary>
+    /// In a chat, the chance that each bot past the first who is keen enough
+    /// to answer the same message really joins in, so one answer is the norm
+    /// and two the exception. 1 leaves it to <see cref="CrowdStep"/> alone.
+    /// </summary>
+    public double CrowdJoinChance { get; init; } = 0.35;
+
+    /// <summary>
     /// Taken off a bot's reply probability for each of its messages among the
     /// last few Jev reads, so the loudest character doesn't answer everything.
     /// A bot a person addressed is never held back.
@@ -107,6 +114,7 @@ public record BotRankingOptions
             MaxReactionsPerMessage = section.GetValue<int?>("MaxReactionsPerMessage") ?? defaults.MaxReactionsPerMessage,
             MaxReplies = section.GetValue<int?>("MaxReplies") ?? defaults.MaxReplies,
             CrowdStep = section.GetValue<double?>("CrowdStep") ?? defaults.CrowdStep,
+            CrowdJoinChance = section.GetValue<double?>("CrowdJoinChance") ?? defaults.CrowdJoinChance,
             TalkativePenalty = section.GetValue<double?>("TalkativePenalty") ?? defaults.TalkativePenalty,
             StickerThreshold = section.GetValue<double?>("StickerThreshold") ?? defaults.StickerThreshold,
             CautiousHealth = section.GetValue<double?>("CautiousHealth") ?? defaults.CautiousHealth,

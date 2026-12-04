@@ -11,7 +11,7 @@ namespace NeuralDamage.Tests.Infrastructure;
 public class BotDeliveryTests
 {
     [Test]
-    public async Task ReplyWithBlankLines_SplitsIntoAtMostThreeMessages()
+    public async Task ReplyWithBlankLines_SplitsIntoAtMostTwoMessages()
     {
         using var h = await OrchestratorHarness.CreateAsync();
         var gpt = h.Bots[0];
@@ -23,11 +23,11 @@ public class BotDeliveryTests
 
         var sent = await h.MessagesFromAsync(gpt);
         await Assert.That(sent.Select(m => m.Content)).IsEquivalentTo(
-            ["oh nice", "honestly that's the best one", "third thought\nfourth thought"]);
+            ["oh nice", "honestly that's the best one\nthird thought\nfourth thought"]);
         // Only the first part replies; the rest read as the same person carrying on.
         await Assert.That(sent[0].ReplyToId).IsEqualTo(trigger.Id);
         await Assert.That(sent.Skip(1).All(m => m.ReplyToId == null)).IsTrue();
-        await h.Notifications.Received(3).NotifyMessageNew(h.Chat.Id, Arg.Any<MessageDto>());
+        await h.Notifications.Received(2).NotifyMessageNew(h.Chat.Id, Arg.Any<MessageDto>());
     }
 
     [Test]
@@ -368,7 +368,16 @@ public class BotReplyFormatterTests
     {
         var options = new BotBehaviorOptions();
         await Assert.That(options.TypingTime(3)).IsEqualTo(TimeSpan.FromSeconds(1));
-        await Assert.That(options.TypingTime(48)).IsEqualTo(TimeSpan.FromSeconds(4));
-        await Assert.That(options.TypingTime(5000)).IsEqualTo(TimeSpan.FromSeconds(8));
+        await Assert.That(options.TypingTime(48)).IsEqualTo(TimeSpan.FromSeconds(6));
+        await Assert.That(options.TypingTime(5000)).IsEqualTo(TimeSpan.FromSeconds(12));
+    }
+
+    [Test]
+    public async Task ReadingTime_ScalesWithTheMessage_UpToItsCap()
+    {
+        var options = new BotBehaviorOptions();
+        await Assert.That(options.ReadingTime(0)).IsEqualTo(TimeSpan.Zero);
+        await Assert.That(options.ReadingTime(100)).IsEqualTo(TimeSpan.FromSeconds(4));
+        await Assert.That(options.ReadingTime(5000)).IsEqualTo(TimeSpan.FromSeconds(8));
     }
 }

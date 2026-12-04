@@ -21,7 +21,8 @@ public class BotDecisionEngine(
     IDecisionsClient decisions,
     BotRankingOptions ranking,
     ILogger<BotDecisionEngine> logger,
-    IOptions<BotBehaviorOptions>? options = null) : IBotDecisionEngine
+    IOptions<BotBehaviorOptions>? options = null,
+    Random? random = null) : IBotDecisionEngine
 {
     public const string Reply = "reply";
     public const string ReactLaugh = "react_laugh";
@@ -65,6 +66,7 @@ public class BotDecisionEngine(
     private const int MaxSystemPromptChars = 500;
 
     private readonly BotBehaviorOptions _options = options?.Value ?? new();
+    private readonly Random _random = random ?? Random.Shared;
 
     public async Task<List<BotVerdict>> DecideAsync(Guid chatId, Message message, List<Bot> bots, CancellationToken ct = default)
     {
@@ -152,11 +154,14 @@ public class BotDecisionEngine(
         // The safety cap: the likeliest repliers keep their turn. The health
         // band and the per-person budget can lower it.
         var budget = _options.MaxBotMessagesPerPersonMessage - state.Flow.BotMessagesSinceLastHuman;
+        // Bots answering a bot take turns, one at a time: two answering the
+        // same bot message each started a branch of their own, and the chat
+        // fanned out into near-identical replies.
         var max = Math.Max(0, Math.Min(Math.Min(ranking.MaxReplies, budget), band switch
         {
             HealthBand.Silent => 0,
             HealthBand.Cautious => ranking.CautiousMaxReplies,
-            _ => int.MaxValue,
+            _ => round.FromBot ? 1 : int.MaxValue,
         }));
         var capped = decided.Where(d => d.Action == BotAction.Reply)
             .OrderByDescending(d => d.Probability)
@@ -172,7 +177,9 @@ public class BotDecisionEngine(
             var crowd = 0;
             foreach (var d in decided.Where(d => d.Action == BotAction.Reply && !d.StickerOnly && !capped.Contains(d.Bot.Id)).OrderByDescending(d => d.Probability))
             {
-                if (d.Probability < replyThreshold + crowd * ranking.CrowdStep)
+                // Jev rates most bots keen on most messages, so the step alone
+                // rarely stops a second one: past the first, each joins only by chance.
+                if (d.Probability < replyThreshold + crowd * ranking.CrowdStep || (crowd > 0 && _random.NextDouble() >= ranking.CrowdJoinChance))
                     capped.Add(d.Bot.Id);
                 else
                     crowd++;

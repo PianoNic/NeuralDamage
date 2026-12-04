@@ -122,10 +122,10 @@ public class BotChainTests
         await h.Orchestrator.ProcessMessageAsync(h.Chat.Id, trigger.Id);
         var depths = await DrainAsync(h, queue);
 
-        // Both answer the person. Each answer is a message of its own, which
-        // the other bot answers, for four hops, until the ceiling of eight.
-        await Assert.That(depths).IsEquivalentTo([1, 1, 2, 2, 3, 3, 4, 4]);
-        await Assert.That(await BotMessagesAsync(h)).IsEqualTo(8);
+        // Both answer the person; the newer answer carries on, and the bots
+        // take turns, one reply each, for four hops.
+        await Assert.That(depths).IsEquivalentTo([1, 2, 3, 4]);
+        await Assert.That(await BotMessagesAsync(h)).IsEqualTo(6);
     }
 
     [Test]
@@ -138,7 +138,7 @@ public class BotChainTests
         await h.Orchestrator.ProcessMessageAsync(h.Chat.Id, trigger.Id);
         var depths = await DrainAsync(h, queue);
 
-        await Assert.That(depths.Max()).IsLessThanOrEqualTo(3);
+        await Assert.That(depths.Max()).IsLessThanOrEqualTo(new BotBehaviorOptions().MaxBotChainDepth);
         // One decision for the person's message, and one per bot reply queued.
         await Assert.That(jev.Calls.Count).IsEqualTo(depths.Count + 1);
         // However eager, no bot replies more often than its rate cap allows.

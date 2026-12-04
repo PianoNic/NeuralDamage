@@ -66,7 +66,7 @@ public sealed class FakeJev(Func<string, DecisionAnswer?>? answer = null) : IDec
         services.AddScoped<IBotDecisionEngine>(sp => new BotDecisionEngine(
             sp.GetRequiredService<NeuralDamageDbContext>(),
             this,
-            ranking ?? new BotRankingOptions(),
+            ranking ?? new BotRankingOptions { CrowdJoinChance = 1 },
             logger ?? NullLogger<BotDecisionEngine>.Instance,
             sp.GetService<IOptions<BotBehaviorOptions>>()));
 }
