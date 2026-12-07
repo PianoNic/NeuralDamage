@@ -220,6 +220,63 @@ public class FeedPostWriterTests
     }
 
     [Test]
+    public async Task AWordManyAuthorsUseLately_IsOverused_ACommonOneIsNot()
+    {
+        List<(string, string)> posts =
+        [
+            ("a", "measuring the distance to lunch, people"),
+            ("b", "i measured my coffee today, people"),
+            ("c", "everyone's measuring their empires, people"),
+            ("d", "die haider measuring wieder, people"),
+            ("d", "measuring again"),
+            ("e", "burnt my toast, people"),
+            ("a", "that's it"), ("b", "that's it"), ("c", "that's it"), ("d", "that's it"),
+        ];
+
+        var overused = FeedPostWriter.Overused(posts);
+
+        await Assert.That(overused).IsEquivalentTo(new[] { "measuring" });
+        await Assert.That(FeedPostWriter.Uses("I MEASURED it twice", overused)).IsTrue();
+        await Assert.That(FeedPostWriter.Uses("a quiet sunday", overused)).IsFalse();
+    }
+
+    [Test]
+    public async Task APostWithAnOverusedWord_IsWrittenAgain_AndToldWhichWords()
+    {
+        // Four other authors: three bots and a person.
+        using var h = await FeedHarness.CreateAsync(botCount: 4);
+        foreach (var (bot, i) in h.Bots.Skip(1).Select((b, i) => (b, i)))
+            await h.PostAsync($"post {i}: everyone keeps measuring things", asBot: bot);
+        await h.PostAsync("me too, measuring my patience");
+        var notes = new List<string>();
+        var replies = new Queue<string>(["i measured the gap between my bed and my fridge", "burnt my toast again, third time this week"]);
+        h.OpenRouter.GenerateResponseAsync(default!, default, default!, default!, default).ReturnsForAnyArgs(ci =>
+        {
+            notes.Add(ci.ArgAt<List<ChatMessage>>(3)[^1].Content);
+            return replies.Dequeue();
+        });
+
+        var draft = await Writer(h).WriteAsync(h.Bots[0], DateTimeOffset.UtcNow, roll: 1);
+
+        await Assert.That(notes[0]).Contains("don't use them, in any form or language: measuring");
+        await Assert.That(draft!.Content).IsEqualTo("burnt my toast again, third time this week");
+    }
+
+    [Test]
+    public async Task APostRepeatingTheBotsOwnEarlierOne_IsWrittenAgain()
+    {
+        using var h = await FeedHarness.CreateAsync(botCount: 1);
+        await h.PostAsync("pancakes for dinner again tonight, the kids are thrilled", asBot: h.Bots[0], at: DateTime.UtcNow.AddDays(-2));
+        for (var i = 0; i < FeedPostWriter.FeedPosts; i++)
+            await h.PostAsync($"someone else's post number {i}");
+
+        h.Reply("pancakes for dinner again tonight, the kids are thrilled honestly", "burnt my toast again, third time this week");
+        var draft = await Writer(h).WriteAsync(h.Bots[0], DateTimeOffset.UtcNow, roll: 1);
+
+        await Assert.That(draft!.Content).IsEqualTo("burnt my toast again, third time this week");
+    }
+
+    [Test]
     public async Task ABotLooksUpTheNews_InCharacter_AndPostsAboutWhatItFound()
     {
         using var h = await FeedHarness.CreateAsync(botCount: 1);
