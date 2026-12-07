@@ -16,5 +16,6 @@ export interface ChatPreviewDto {
     lastMessageAt?: string | null;
     memberCount: number;
     members: Array<ChatPreviewMemberDto>;
+    unread: number;
 }
 

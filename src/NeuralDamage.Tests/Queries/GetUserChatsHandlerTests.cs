@@ -96,4 +96,35 @@ public class GetUserChatsHandlerTests
         await Assert.That(result.IsSuccess).IsTrue();
         await Assert.That(result.Value!).IsEmpty();
     }
+
+    [Test]
+    public async Task Unread_CountsWhatOthersWroteSinceTheReaderLastLooked_AndMarkingReadClearsIt()
+    {
+        using var db = TestDbContext.Create();
+        var me = new User { ExternalId = "ext-1", Email = "me@test.com", DisplayName = "Me" };
+        var friend = new User { ExternalId = "ext-2", Email = "friend@test.com", DisplayName = "Friend" };
+        db.Users.AddRange(me, friend);
+        var bot = new Bot { Name = "Rex", ModelId = "m", CreatedById = me.Id };
+        db.Bots.Add(bot);
+        var chat = new Chat { Name = "Group", CreatedById = me.Id };
+        db.Chats.Add(chat);
+        var readAt = DateTime.UtcNow.AddMinutes(-10);
+        db.ChatMembers.Add(new ChatMember { ChatId = chat.Id, UserId = me.Id, Role = ChatMemberRole.Owner, JoinedAt = readAt.AddDays(-1), LastReadAt = readAt });
+        db.Messages.AddRange(
+            new Message { ChatId = chat.Id, SenderUserId = friend.Id, Content = "before", CreatedAt = readAt.AddMinutes(-1) },
+            new Message { ChatId = chat.Id, SenderUserId = friend.Id, Content = "after", CreatedAt = readAt.AddMinutes(1) },
+            new Message { ChatId = chat.Id, SenderBotId = bot.Id, Content = "bot after", CreatedAt = readAt.AddMinutes(2) },
+            new Message { ChatId = chat.Id, SenderUserId = me.Id, Content = "my own", CreatedAt = readAt.AddMinutes(3) });
+        await db.SaveChangesAsync();
+
+        var before = await new GetUserChatsHandler(db).Handle(new GetUserChatsQuery(me.Id), CancellationToken.None);
+        var marked = await new NeuralDamage.Application.Commands.MarkChatReadHandler(db).Handle(new NeuralDamage.Application.Commands.MarkChatReadCommand(chat.Id, me.Id), CancellationToken.None);
+        var after = await new GetUserChatsHandler(db).Handle(new GetUserChatsQuery(me.Id), CancellationToken.None);
+        var stranger = await new NeuralDamage.Application.Commands.MarkChatReadHandler(db).Handle(new NeuralDamage.Application.Commands.MarkChatReadCommand(chat.Id, friend.Id), CancellationToken.None);
+
+        await Assert.That(before.Value!.Single().Preview!.Unread).IsEqualTo(2);
+        await Assert.That(marked.IsSuccess).IsTrue();
+        await Assert.That(after.Value!.Single().Preview!.Unread).IsEqualTo(0);
+        await Assert.That(stranger.IsSuccess).IsFalse();
+    }
 }

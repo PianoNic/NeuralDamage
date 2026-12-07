@@ -16,23 +16,31 @@ public class GetUserChatsHandler(NeuralDamageDbContext db) : IQueryHandler<GetUs
     /// <summary>The last message is cut to this for the inbox line.</summary>
     private const int PreviewLength = 120;
 
+    /// <summary>Unread messages are counted up to this; the inbox shows "99+" past it.</summary>
+    public const int MaxUnread = 100;
+
     public async ValueTask<Result<List<ChatDto>>> Handle(GetUserChatsQuery request, CancellationToken cancellationToken)
     {
         var rows = await db.ChatMembers
             .Where(cm => cm.UserId == request.UserId)
-            .Select(cm => cm.Chat)
-            .OrderByDescending(c => c.UpdatedAt)
-            .Select(c => new
+            .OrderByDescending(cm => cm.Chat.UpdatedAt)
+            .Select(cm => new { c = cm.Chat, ReadAt = cm.LastReadAt ?? cm.JoinedAt })
+            .Select(x => new
             {
-                c.Id,
-                c.Name,
-                c.CreatedById,
-                c.CreatedAt,
-                c.UpdatedAt,
-                IsDirect = c.DirectKey != null,
-                c.AvatarUrl,
-                MemberCount = c.Members.Count,
-                Last = c.Messages
+                // What others wrote since the reader last had the chat open, their own never.
+                Unread = x.c.Messages
+                    .Where(m => m.CreatedAt > x.ReadAt && (m.SenderUserId == null || m.SenderUserId != request.UserId))
+                    .Take(MaxUnread)
+                    .Count(),
+                x.c.Id,
+                x.c.Name,
+                x.c.CreatedById,
+                x.c.CreatedAt,
+                x.c.UpdatedAt,
+                IsDirect = x.c.DirectKey != null,
+                x.c.AvatarUrl,
+                MemberCount = x.c.Members.Count,
+                Last = x.c.Messages
                     .OrderByDescending(m => m.CreatedAt)
                     .Select(m => new
                     {
@@ -44,7 +52,7 @@ public class GetUserChatsHandler(NeuralDamageDbContext db) : IQueryHandler<GetUs
                         m.CreatedAt,
                     })
                     .FirstOrDefault(),
-                Members = c.Members
+                Members = x.c.Members
                     .Where(cm => cm.UserId != request.UserId)
                     .OrderBy(cm => cm.BotId == null)
                     .ThenBy(cm => cm.JoinedAt)
@@ -71,7 +79,8 @@ public class GetUserChatsHandler(NeuralDamageDbContext db) : IQueryHandler<GetUs
                     r.Last is null ? null : r.Last.Mine ? "You" : r.Last.Sender,
                     r.Last?.CreatedAt,
                     r.MemberCount,
-                    r.Members),
+                    r.Members,
+                    r.Unread),
                 r.AvatarUrl))
             .ToList();
 

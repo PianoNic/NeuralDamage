@@ -14,9 +14,13 @@ const CLOCK_SLACK_MS = 60_000;
 /** Message ids remembered for de-duplicating the unread count; old ones fall out first. */
 const SEEN_LIMIT = 2_000;
 
+/** How long the open chat waits before telling the server that new messages in it were read. */
+const READ_DEBOUNCE_MS = 2_000;
+
 /**
- * The signed-in user's chats, newest activity first, kept live from the hubs. Also counts messages
- * that arrive in chats other than the open one, since the API has no read markers yet.
+ * The signed-in user's chats, newest activity first, kept live from the hubs. The unread counts
+ * come from the server's read markers, so they survive a reload and follow you to other devices,
+ * and grow live as messages arrive in chats other than the open one.
  */
 @Service()
 export class ChatList {
@@ -51,6 +55,7 @@ export class ChatList {
 
   private started = false;
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  private readTimer: ReturnType<typeof setTimeout> | undefined;
 
   /** Several members added at once, as a new chat fills up, cost one reload. */
   private readonly refreshSoon = () => {
@@ -89,6 +94,11 @@ export class ChatList {
         const known = new Map(list.map((c) => [c.id, c.updatedAt]));
         return fresh.map((chat) => ({ ...chat, updatedAt: later(chat.updatedAt, known.get(chat.id)) }));
       });
+      // The server's count replaces the live one: it knows what was read on other devices too.
+      const active = this.activeId();
+      this.unread.set(
+        new Map(fresh.filter((c) => c.id !== active && (c.preview?.unread ?? 0) > 0).map((c) => [c.id, c.preview!.unread])),
+      );
     } catch {
       toast.error('Could not load your chats.');
     } finally {
@@ -169,6 +179,7 @@ export class ChatList {
     return this.deletedHere.has(id);
   }
 
+  /** Everything in the chat so far is read, here and on the server, for every device. */
   markRead(id: string): void {
     this.unread.update((map) => {
       if (!map.has(id)) return map;
@@ -176,6 +187,7 @@ export class ChatList {
       next.delete(id);
       return next;
     });
+    void firstValueFrom(this.api.apiChatsChatIdReadPost(id)).catch(() => undefined);
   }
 
   private readonly upsert = (chat: ChatDto) => {
@@ -194,8 +206,9 @@ export class ChatList {
   };
 
   /**
-   * After an outage: chats created, joined or left meanwhile come with a fresh list, and messages
-   * that arrived in each chat since the outage began move it up and count as unread.
+   * After an outage: chats created, joined or left meanwhile come with a fresh list, with the
+   * server's unread counts, which already hold what arrived meanwhile; those messages only move
+   * their chat up and refresh its preview.
    */
   private async catchUp({ since }: Reconnected): Promise<void> {
     await this.reload();
@@ -206,7 +219,7 @@ export class ChatList {
           const missed = await firstValueFrom(
             this.messagesApi.apiChatsChatIdMessagesGet(chat.id, 100, undefined, after),
           );
-          missed.forEach(this.onMessage);
+          missed.forEach((message) => this.onMessage(message, false));
         } catch {
           // The next live message or reload brings this chat up to date.
         }
@@ -214,7 +227,8 @@ export class ChatList {
     );
   }
 
-  private readonly onMessage = (message: MessageDto) => {
+  /** @param count Whether it adds to the unread count; not for messages the server already counted. */
+  private readonly onMessage = (message: MessageDto, count = true) => {
     if (this.seen.has(message.id)) return;
     this.seen.add(message.id);
     if (this.seen.size > SEEN_LIMIT) this.seen.delete(this.seen.values().next().value!);
@@ -231,12 +245,19 @@ export class ChatList {
                 lastMessage: message.content || (message.sticker ? 'Sent a sticker' : message.attachments?.length ? 'Sent a picture' : ''),
                 lastSenderName: mine ? 'You' : (message.senderBot?.name ?? message.senderUser?.displayName ?? null),
                 lastMessageAt: message.createdAt,
+                unread: c.preview?.unread ?? 0,
               },
             }
           : c,
       ),
     );
-    if (mine || message.chatId === this.activeId()) return;
+    if (mine || !count) return;
+    if (message.chatId === this.activeId()) {
+      // Read as it arrives; the server hears of it once the chat goes quiet for a moment.
+      clearTimeout(this.readTimer);
+      this.readTimer = setTimeout(() => this.markRead(message.chatId), READ_DEBOUNCE_MS);
+      return;
+    }
     this.unread.update((map) => new Map(map).set(message.chatId, (map.get(message.chatId) ?? 0) + 1));
   };
 }

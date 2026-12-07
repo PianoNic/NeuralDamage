@@ -16,11 +16,13 @@ public record ChatDto(
     ChatPreviewDto? Preview = null,
     string? AvatarUrl = null);
 
+/// <param name="Unread">Messages from others since the reader last had the chat open, up to <c>MaxUnread</c>.</param>
 public record ChatPreviewDto(
     string? LastMessage,
     string? LastSenderName,
     DateTime? LastMessageAt,
     int MemberCount,
-    List<ChatPreviewMemberDto> Members);
+    List<ChatPreviewMemberDto> Members,
+    int Unread = 0);
 
 public record ChatPreviewMemberDto(string Name, string? AvatarUrl, string? ModelId, bool IsBot);

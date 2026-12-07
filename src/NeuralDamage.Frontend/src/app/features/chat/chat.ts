@@ -315,6 +315,7 @@ export class Chat implements OnDestroy {
   ngOnDestroy(): void {
     if (this.currentChatId) {
       void this.signalr.leaveChat(this.currentChatId).catch(() => undefined);
+      this.chatList.markRead(this.currentChatId);
     }
     this.chatList.activeId.set(null);
     this.unsubscribeEvents();
@@ -519,7 +520,10 @@ export class Chat implements OnDestroy {
     this.unsubscribeEvents();
 
     const previousChatId = this.currentChatId;
-    if (previousChatId) void this.signalr.leaveChat(previousChatId).catch(() => undefined);
+    if (previousChatId) {
+      void this.signalr.leaveChat(previousChatId).catch(() => undefined);
+      this.chatList.markRead(previousChatId);
+    }
 
     this.currentChatId = chatId;
     this.chatList.activeId.set(chatId);

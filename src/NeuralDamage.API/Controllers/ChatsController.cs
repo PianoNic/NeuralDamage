@@ -116,6 +116,16 @@ public class ChatsController(ISender sender, IUserService userService, Attachmen
         return File(result.Value!.Content, result.Value.ContentType);
     }
 
+    /// <summary>The caller has the chat open: everything in it so far is read.</summary>
+    [HttpPost("{chatId:guid}/read")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> MarkRead(Guid chatId, CancellationToken ct)
+    {
+        var userId = await userService.GetCurrentUserIdAsync(ct);
+        var result = await sender.Send(new MarkChatReadCommand(chatId, userId), ct);
+        return result.IsSuccess ? NoContent() : NotFound(result.Error);
+    }
+
     [HttpDelete("{chatId:guid}")]
     [ProducesResponseType(StatusCodes.Status202Accepted)]
     public async Task<IActionResult> Delete(Guid chatId, CancellationToken ct)
