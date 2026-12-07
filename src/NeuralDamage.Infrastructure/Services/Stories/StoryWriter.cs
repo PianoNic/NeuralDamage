@@ -68,7 +68,8 @@ public class StoryWriter(
             new(ChatMessage.Note, $"(It is {_clock.Describe(now)}, for you to know; don't open with the day or the time of day. {BotPromptBuilder.Reminder(bot)} Make one story for today, in character: a thought, a mood, a show-off, a joke, something from your own life. Keep the text short, the way stories are.)"),
         ];
         // What the bot remembers about itself, as for its posts; nothing about people.
-        var self = await BotMemories.RecallSelfAsync(db, bot, "", posts.Memory, ct);
+        // Not its own earlier posts and stories: read back, they became the template for the next.
+        var self = await BotMemories.RecallSelfAsync(db, bot, "", posts.Memory, ct, withOwnPosts: false);
         if (BotMemories.Note(self) is { } remembered)
             turns.Insert(0, new ChatMessage("user", remembered));
 

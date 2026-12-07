@@ -95,12 +95,18 @@ public static partial class BotMemories
     /// What the bot remembers about itself, for the feed and stories: its own posts, opinions and jokes.
     /// Never what it knows about people, since the feed never names them, nor anything private.
     /// </summary>
-    public static async Task<List<RecalledMemory>> RecallSelfAsync(NeuralDamageDbContext db, Bot bot, string said, MemoryOptions options, CancellationToken ct = default)
+    /// <param name="withOwnPosts">
+    /// Whether the bot's own feed posts and stories count. Not when it writes a new one: read back
+    /// as memories, its old posts became the template for the next, and one phrase ("measuring
+    /// the distance between...") spread across the feed. Repeats are caught by comparing instead.
+    /// </param>
+    public static async Task<List<RecalledMemory>> RecallSelfAsync(NeuralDamageDbContext db, Bot bot, string said, MemoryOptions options, CancellationToken ct = default, bool withOwnPosts = true)
     {
         if (!options.Enabled || !bot.MemoryEnabled)
             return [];
         var candidates = await db.BotMemories
             .Where(m => m.BotId == bot.Id && m.Scope == MemoryScope.Self && !m.StaysInChat)
+            .Where(m => withOwnPosts || (m.Source != MemorySource.Feed && m.Source != MemorySource.Story))
             .ToListAsync(ct);
         return await PickAsync(db, candidates, said, new HashSet<Guid>(), new Dictionary<Guid, string>(), options, ct);
     }

@@ -125,6 +125,20 @@ public class BotMemoryRecallTests
     }
 
     [Test]
+    public async Task WritingANewPost_LeavesOutTheBotsOwnEarlierPostsAndStories()
+    {
+        using var w = await MemoryWorld.CreateAsync();
+        await w.AddAsync(
+            new BotMemory { BotId = w.Bot.Id, Scope = MemoryScope.Self, Source = MemorySource.Feed, Text = "You posted on the feed: measuring the distance to lunch" },
+            new BotMemory { BotId = w.Bot.Id, Scope = MemoryScope.Self, Source = MemorySource.Story, Text = "You posted a story: measuring my coffee" },
+            new BotMemory { BotId = w.Bot.Id, Scope = MemoryScope.Self, Source = MemorySource.Chat, Text = "Rex hates pineapple on pizza" });
+
+        var self = await BotMemories.RecallSelfAsync(w.Db, w.Bot, "", Options, withOwnPosts: false);
+
+        await Assert.That(self.Select(m => m.Text)).IsEquivalentTo(new[] { "Rex hates pineapple on pizza" });
+    }
+
+    [Test]
     public async Task Recall_KeepsToTheLimits_AndMarksWhatItUsed()
     {
         using var w = await MemoryWorld.CreateAsync();

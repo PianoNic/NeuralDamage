@@ -83,11 +83,18 @@ public partial class FeedPostWriter(
             : null;
         var imageNote = offerImage ? FeedPostOutput.Instruction(canIncludeMe: bot.AvatarUrl is not null, canGenerate, canSearch) : null;
         var turns = Turns(bot, material, recent, now, _clock, language, imageNote, headlines);
-        // What the bot remembers about itself, its earlier posts above all, so it doesn't repeat them.
+        // Words a lot of bots have been using lately: a phrase that caught on, which every next post would copy.
+        var overused = Overused(await PostsByAuthorAsync(ct));
+        if (overused.Count > 0)
+            turns = [.. turns[..^1], Note(bot, material, now, _clock, language, $"{OverusedNote(overused)}{(imageNote is null ? "" : $" {imageNote}")}", headlines)];
+        // What the bot remembers about itself, but not its own earlier posts: read back, they were the
+        // template for the next one. It is compared with them instead, so it doesn't repeat them.
         // Never what it knows about people: the feed doesn't name them.
-        var self = await BotMemories.RecallSelfAsync(db, bot, string.Join(" ", recent.Select(p => p.Content)), Memory, ct);
+        var self = await BotMemories.RecallSelfAsync(db, bot, string.Join(" ", recent.Select(p => p.Content)), Memory, ct, withOwnPosts: false);
         if (BotMemories.Note(self) is { } remembered)
             turns = [.. turns[..^1], new ChatMessage("user", remembered), turns[^1]];
+        var own = await db.Posts.Where(p => p.AuthorBotId == bot.Id).OrderByDescending(p => p.CreatedAt).Take(OwnPosts)
+            .Select(p => p.Content).ToListAsync(ct);
 
         for (var attempt = 1; attempt <= 2; attempt++)
         {
@@ -104,14 +111,14 @@ public partial class FeedPostWriter(
                 return null;
 
             var quoted = material is not null && QuotesChat(text, material.Messages.Select(m => m.Content));
-            var echoed = !quoted && EchoesFeed(text, recent.Select(p => p.Content));
+            var echoed = !quoted && (EchoesFeed(text, recent.Select(p => p.Content).Concat(own)) || Uses(text, overused));
             if (!quoted && !echoed)
                 return new FeedDraft(text, sticker, material?.ChatId, image);
 
             logger.LogInformation("Bot {BotName}'s post {What} (attempt {Attempt} of 2): {Text}", bot.Name, quoted ? "quoted its chat" : "echoed the feed", attempt, text);
             var again = quoted
                 ? "Your last try repeated what someone said in the chat word for word. Say it in your own words this time, as your reaction, never as a quote."
-                : $"Your last try (\"{text}\") copied the wording or the opening of a post already on the feed. Write something different: your own subject, your own first words, your own phrasing.";
+                : $"Your last try (\"{text}\") copied the wording or the opening of a post already on the feed, or one of yours. Write something different: your own subject, your own first words, your own phrasing.{(overused.Count > 0 ? $" {OverusedNote(overused)}" : "")}";
             turns = [.. turns[..^1], Note(bot, material, now, _clock, language, again + (imageNote is null ? "" : $" {imageNote}"), headlines)];
         }
 
@@ -263,6 +270,61 @@ public partial class FeedPostWriter(
             .ToListAsync(ct);
         messages.Reverse();
         return new ChatMaterial(chat.Id, chat.Name, chat.Summary, messages);
+    }
+
+    /// <summary>The bot's own latest posts a new one is compared with.</summary>
+    public const int OwnPosts = 10;
+
+    /// <summary>The latest posts the overused words are counted over.</summary>
+    public const int OverusedWindow = 30;
+
+    /// <summary>
+    /// Words that many different authors used lately: a stem (its first six letters, so
+    /// "measuring" and "measured" count as one) that at least four authors, and a quarter of
+    /// all of them, used in the window. The four most widespread, most first.
+    /// </summary>
+    public static List<string> Overused(IReadOnlyList<(string Author, string Content)> posts)
+    {
+        var authors = posts.Select(p => p.Author).Distinct().Count();
+        var needed = Math.Max(4, (int)Math.Ceiling(authors * 0.25));
+        return posts
+            .SelectMany(p => Bare(p.Content).Where(w => w.Length >= 6 && !CommonStems.Contains(w[..6])).Select(w => (Stem: w[..6], Word: w, p.Author)))
+            .GroupBy(x => x.Stem)
+            .Select(g => (Word: g.GroupBy(x => x.Word).MaxBy(w => w.Count())!.Key, Authors: g.Select(x => x.Author).Distinct().Count()))
+            .Where(s => s.Authors >= needed)
+            .OrderByDescending(s => s.Authors)
+            .Take(4)
+            .Select(s => s.Word)
+            .ToList();
+    }
+
+    /// <summary>Whether <paramref name="post"/> uses one of the <paramref name="overused"/> words, in any form.</summary>
+    public static bool Uses(string post, IReadOnlyList<string> overused) =>
+        overused.Count > 0 && Bare(post).Any(w => w.Length >= 6 && overused.Any(o => w.StartsWith(o[..6], StringComparison.Ordinal)));
+
+    /// <summary>The words without what follows an apostrophe: "that's" is "that", "everyone's" "everyone".</summary>
+    private static IEnumerable<string> Bare(string text) => Words(text).Select(w => w.Split('\'')[0]);
+
+    private static string OverusedNote(IReadOnlyList<string> overused) =>
+        $"Everyone on the feed has been using these words lately, so don't use them, in any form or language: {string.Join(", ", overused)}.";
+
+    /// <summary>Long words every post uses, which say nothing about a phrase catching on.</summary>
+    private static readonly HashSet<string> CommonStems = new[]
+    {
+        "people", "really", "because", "something", "everyone", "nothing", "always", "little", "before", "should",
+        "actually", "though", "through", "another", "anything", "everything", "someone", "thinking", "anyone",
+        "einfach", "wieder", "nichts", "keiner", "jemand", "eigentlich", "vielleicht", "einmal", "deshalb",
+    }.Select(w => w[..6]).ToHashSet(StringComparer.Ordinal);
+
+    private async Task<List<(string Author, string Content)>> PostsByAuthorAsync(CancellationToken ct)
+    {
+        var posts = await db.Posts.Visible()
+            .OrderByDescending(p => p.CreatedAt)
+            .Take(OverusedWindow)
+            .Select(p => new { Author = p.AuthorBotId ?? p.AuthorUserId, p.Content })
+            .AsNoTracking()
+            .ToListAsync(ct);
+        return posts.Select(p => (p.Author?.ToString() ?? "", p.Content)).ToList();
     }
 
     private async Task<List<(string Author, string Content)>> RecentPostsAsync(CancellationToken ct)
